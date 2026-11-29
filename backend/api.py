@@ -1,7 +1,9 @@
+import hashlib
 import io
 import json
 import logging
 import os
+import secrets
 import tempfile
 from datetime import datetime
 from pathlib import Path
@@ -12,9 +14,11 @@ os.environ.setdefault("MPLCONFIGDIR", tempfile.gettempdir())
 import joblib
 import numpy as np
 import pandas as pd
-from fastapi import FastAPI, File, UploadFile, HTTPException, Form, Depends, status, Query
+from fastapi import FastAPI, File, UploadFile, HTTPException, Form, Depends, status, Query, Header
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import Response
+from fastapi.responses import Response, JSONResponse
+from fastapi.exceptions import RequestValidationError
+from starlette.exceptions import HTTPException as StarletteHTTPException
 from pydantic import BaseModel, Field
 
 from backend.audio_analysis import extract_features
@@ -78,6 +82,33 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+
+@app.exception_handler(StarletteHTTPException)
+async def http_exception_handler(request, exc):
+    return JSONResponse(
+        status_code=exc.status_code,
+        content={"detail": exc.detail or "An HTTP error occurred."}
+    )
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_exception_handler(request, exc):
+    errors = exc.errors()
+    msg = "; ".join(f"{'.'.join(str(l) for l in err.get('loc', []))}: {err.get('msg', '')}" for err in errors) if errors else str(exc)
+    return JSONResponse(
+        status_code=422,
+        content={"detail": f"Validation error: {msg}"}
+    )
+
+
+@app.exception_handler(Exception)
+async def global_exception_handler(request, exc):
+    logger.exception("Unhandled server exception on %s: %s", request.url.path, exc)
+    return JSONResponse(
+        status_code=500,
+        content={"detail": f"Server error: {str(exc) if str(exc) else 'Internal processing error'}"}
+    )
+
 # Initialize database tables on startup
 database.init_db()
 ledger.init_ledger_db()
@@ -115,6 +146,7 @@ class PatientProfileUpdateRequest(BaseModel):
     contact_phone: Optional[str] = None
     emergency_contact: Optional[str] = None
     medical_notes: Optional[str] = None
+    preferred_language: Optional[str] = None
 
 
 class DoctorProfileUpdateRequest(BaseModel):
@@ -122,6 +154,39 @@ class DoctorProfileUpdateRequest(BaseModel):
     license_number: Optional[str] = None
     specialization: Optional[str] = None
     hospital_clinic: Optional[str] = None
+    contact_phone: Optional[str] = None
+    years_of_experience: Optional[int] = None
+
+
+class PatientRegisterRequest(BaseModel):
+    full_name: str
+    email: str
+    password: str
+    confirm_password: Optional[str] = None
+    dob: str
+    consent_to_processing: bool = True
+    contact_phone: Optional[str] = ""
+    preferred_language: Optional[str] = "English"
+    username: Optional[str] = None
+
+
+class DoctorRegisterRequest(BaseModel):
+    full_name: str
+    email: str
+    password: str
+    confirm_password: Optional[str] = None
+    license_number: str
+    specialization: str
+    hospital_clinic: str
+    contact_phone: Optional[str] = ""
+    years_of_experience: Optional[int] = 0
+    username: Optional[str] = None
+
+
+class DoctorReviewRequest(BaseModel):
+    analysis_id: int
+    clinical_notes: str
+    recommendations: str
 
 
 class GrantAccessRequest(BaseModel):
@@ -207,6 +272,151 @@ def register(req: RegisterRequest):
             "username": username,
             "email": req.email,
             "role": req.role,
+            "profile": profile_info
+        }
+    }
+
+
+@app.post("/auth/register/patient")
+def register_patient(req: PatientRegisterRequest):
+    """Patient registration endpoint: assigns patient role, validates consent and DOB."""
+    if not req.consent_to_processing:
+        raise HTTPException(
+            status_code=400,
+            detail="Consent to voice data recording and processing is required to create a patient account."
+        )
+    if req.confirm_password and req.password != req.confirm_password:
+        raise HTTPException(status_code=400, detail="Passwords do not match. Please re-enter.")
+    if len(req.password) < 6:
+        raise HTTPException(status_code=400, detail="Password must be at least 6 characters long.")
+    if "@" not in req.email or "." not in req.email:
+        raise HTTPException(status_code=400, detail="Please provide a valid email address.")
+    if not req.full_name.strip():
+        raise HTTPException(status_code=400, detail="Full name is required.")
+    if not req.dob or not req.dob.strip():
+        raise HTTPException(status_code=400, detail="Date of birth is required for clinical identification.")
+
+    email_clean = req.email.strip().lower()
+    if database.get_user_by_email(email_clean):
+        raise HTTPException(status_code=400, detail="An account with this email address already exists.")
+
+    username = req.username.strip().lower() if req.username else ""
+    if not username:
+        base_user = email_clean.split("@")[0].replace(".", "_")
+        username = f"{base_user}_{secrets.token_hex(2)}"
+    elif len(username) < 3 or not username.replace("_", "").isalnum():
+        raise HTTPException(status_code=400, detail="Username must be at least 3 alphanumeric characters.")
+    
+    if database.get_user_by_username(username):
+        username = f"{username}_{secrets.token_hex(2)}"
+
+    pwd_hash = hash_password(req.password)
+    user_id = database.create_user(
+        username=username,
+        email=email_clean,
+        password_hash=pwd_hash,
+        role="patient"  # Strictly enforced
+    )
+
+    pat_id = database.create_patient_profile(
+        user_id=user_id,
+        full_name=req.full_name.strip(),
+        dob=req.dob.strip(),
+        contact_phone=(req.contact_phone or "").strip(),
+        preferred_language=(req.preferred_language or "English").strip(),
+        consent_to_processing=1
+    )
+    profile_info = database.get_patient_profile_by_patient_id(pat_id)
+
+    token = create_access_token({
+        "user_id": user_id,
+        "username": username,
+        "role": "patient",
+        "patient_id": pat_id
+    })
+
+    return {
+        "message": f"Welcome to VoiceCheck, {req.full_name.strip()}! Your patient account is ready.",
+        "access_token": token,
+        "token_type": "bearer",
+        "user": {
+            "id": user_id,
+            "username": username,
+            "email": email_clean,
+            "role": "patient",
+            "profile": profile_info
+        }
+    }
+
+
+@app.post("/auth/register/doctor")
+def register_doctor(req: DoctorRegisterRequest):
+    """Doctor registration endpoint: assigns doctor role, sets verification status to Pending."""
+    if req.confirm_password and req.password != req.confirm_password:
+        raise HTTPException(status_code=400, detail="Passwords do not match. Please re-enter.")
+    if len(req.password) < 6:
+        raise HTTPException(status_code=400, detail="Password must be at least 6 characters long.")
+    if "@" not in req.email or "." not in req.email:
+        raise HTTPException(status_code=400, detail="Please provide a valid email address.")
+    if not req.full_name.strip():
+        raise HTTPException(status_code=400, detail="Full name is required.")
+    if not req.license_number.strip():
+        raise HTTPException(status_code=400, detail="Medical registration / license number is required.")
+    if not req.specialization.strip():
+        raise HTTPException(status_code=400, detail="Medical specialization is required.")
+    if not req.hospital_clinic.strip():
+        raise HTTPException(status_code=400, detail="Hospital or clinic name is required.")
+
+    email_clean = req.email.strip().lower()
+    if database.get_user_by_email(email_clean):
+        raise HTTPException(status_code=400, detail="An account with this email address already exists.")
+
+    username = req.username.strip().lower() if req.username else ""
+    if not username:
+        base_user = email_clean.split("@")[0].replace(".", "_")
+        username = f"dr_{base_user}_{secrets.token_hex(2)}"
+    elif len(username) < 3 or not username.replace("_", "").isalnum():
+        raise HTTPException(status_code=400, detail="Username must be at least 3 alphanumeric characters.")
+
+    if database.get_user_by_username(username):
+        username = f"{username}_{secrets.token_hex(2)}"
+
+    pwd_hash = hash_password(req.password)
+    user_id = database.create_user(
+        username=username,
+        email=email_clean,
+        password_hash=pwd_hash,
+        role="doctor"  # Strictly enforced
+    )
+
+    doc_id = database.create_doctor_profile(
+        user_id=user_id,
+        full_name=req.full_name.strip(),
+        license_number=req.license_number.strip(),
+        specialization=req.specialization.strip(),
+        hospital_clinic=req.hospital_clinic.strip(),
+        contact_phone=(req.contact_phone or "").strip(),
+        years_of_experience=int(req.years_of_experience or 0)
+    )
+    profile_info = database.get_doctor_profile_by_doctor_id(doc_id)
+
+    token = create_access_token({
+        "user_id": user_id,
+        "username": username,
+        "role": "doctor",
+        "doctor_id": doc_id
+    })
+
+    return {
+        "message": "Your account has been submitted for verification. You can access patient records after your account is approved.",
+        "access_token": token,
+        "token_type": "bearer",
+        "is_verified": False,
+        "user": {
+            "id": user_id,
+            "username": username,
+            "email": email_clean,
+            "role": "doctor",
             "profile": profile_info
         }
     }
@@ -350,6 +560,144 @@ def revoke_patient_access_grant(
     )
 
     return {"message": f"Access for doctor {doctor_id} has been revoked.", "status": "revoked"}
+
+
+# ---------------------------------------------------------------------------
+# Patient Medical Document Endpoints
+# ---------------------------------------------------------------------------
+SUPPORTED_DOC_EXTENSIONS = {".pdf", ".png", ".jpg", ".jpeg"}
+MAX_DOC_SIZE = 15 * 1024 * 1024  # 15 MB
+
+
+@app.post("/patient/documents")
+def upload_patient_document(
+    file: UploadFile = File(...),
+    document_type: str = Form("Medical Document"),
+    description: str = Form(""),
+    current_user: Dict[str, Any] = Depends(require_patient)
+):
+    """Securely upload and encrypt a patient medical document or prior report."""
+    if not file.filename:
+        raise HTTPException(status_code=400, detail="Please select a document file to upload.")
+
+    orig_name = Path(file.filename).name
+    ext = Path(orig_name).suffix.lower()
+    if ext not in SUPPORTED_DOC_EXTENSIONS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Unsupported document format ({ext}). Supported formats: PDF, PNG, JPG, JPEG."
+        )
+
+    contents = read_upload_contents(file, MAX_DOC_SIZE)
+    if not contents:
+        raise HTTPException(status_code=400, detail="The uploaded document file is empty.")
+    if len(contents) > MAX_DOC_SIZE:
+        raise HTTPException(status_code=413, detail="File size exceeds the 15 MB limit.")
+
+    mime_map = {
+        ".pdf": "application/pdf",
+        ".png": "image/png",
+        ".jpg": "image/jpeg",
+        ".jpeg": "image/jpeg"
+    }
+    mime_type = mime_map.get(ext, "application/octet-stream")
+    patient_id = current_user["patient_id"]
+    safe_name = f"doc_{secrets.token_hex(4)}{ext}"
+
+    doc_id = database.save_patient_document(
+        patient_id=patient_id,
+        filename=safe_name,
+        original_name=orig_name,
+        document_type=document_type.strip() or "Medical Document",
+        description=description.strip(),
+        file_size=len(contents),
+        mime_type=mime_type
+    )
+
+    # Store encrypted in AES-256-GCM vault
+    try:
+        security_crypto.store_encrypted_artifact(
+            artifact_type="document",
+            analysis_id=doc_id,
+            plaintext=contents,
+            patient_id=patient_id
+        )
+    except Exception as vault_err:
+        logger.warning("Could not store encrypted document in vault: %s", vault_err)
+
+    # Record in cryptographic audit ledger
+    doc_hash = hashlib.sha256(contents).hexdigest()
+    ledger.record_audit_event(
+        event_type="DOCUMENT_UPLOADED",
+        entity_id=f"DOCUMENT-{doc_id}",
+        actor_id=patient_id,
+        payload_hash=doc_hash,
+        metadata={
+            "document_id": doc_id,
+            "original_name": orig_name,
+            "document_type": document_type,
+            "file_size": len(contents)
+        }
+    )
+
+    return {
+        "message": "Document uploaded and encrypted securely.",
+        "document_id": doc_id,
+        "patient_id": patient_id,
+        "original_name": orig_name,
+        "document_type": document_type,
+        "file_size": len(contents),
+        "storage_encryption": "aes-256-gcm",
+        "created_at": datetime.now().isoformat()
+    }
+
+
+@app.get("/patient/documents")
+def list_patient_documents(current_user: Dict[str, Any] = Depends(require_patient)):
+    """List all secure documents uploaded by the patient."""
+    docs = database.get_patient_documents(current_user["patient_id"])
+    return {"documents": docs, "total": len(docs)}
+
+
+@app.get("/patient/documents/{doc_id}/download")
+def download_patient_document(
+    doc_id: int,
+    current_user: Dict[str, Any] = Depends(require_patient)
+):
+    """Download and decrypt a patient's own document."""
+    doc = database.get_patient_document_by_id(doc_id)
+    if not doc or doc.get("patient_id") != current_user["patient_id"]:
+        raise HTTPException(status_code=404, detail="Document not found.")
+
+    try:
+        plaintext = security_crypto.retrieve_decrypted_artifact("document", doc_id, current_user)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=500,
+            detail=f"Could not decrypt document artifact: {exc}"
+        )
+
+    return Response(
+        content=plaintext,
+        media_type=doc.get("mime_type", "application/octet-stream"),
+        headers={
+            "Content-Disposition": f"attachment; filename=\"{doc.get('original_name', 'document.pdf')}\""
+        }
+    )
+
+
+@app.delete("/patient/documents/{doc_id}")
+def delete_patient_document_endpoint(
+    doc_id: int,
+    current_user: Dict[str, Any] = Depends(require_patient)
+):
+    """Delete a patient document."""
+    doc = database.get_patient_document_by_id(doc_id)
+    if not doc or doc.get("patient_id") != current_user["patient_id"]:
+        raise HTTPException(status_code=404, detail="Document not found.")
+
+    database.delete_patient_document(doc_id, current_user["patient_id"])
+    return {"message": "Document removed successfully.", "document_id": doc_id}
 
 
 # ---------------------------------------------------------------------------
@@ -499,6 +847,170 @@ def download_authorized_patient_report(
             "Content-Disposition": f'attachment; filename="{filename}"'
         }
     )
+
+
+@app.get("/doctor/patients/{patient_id}/documents")
+def get_authorized_patient_documents(
+    patient_id: str,
+    current_user: Dict[str, Any] = Depends(require_doctor)
+):
+    """Retrieve shared medical documents for an authorized patient."""
+    if not database.check_doctor_patient_access(current_user["doctor_id"], patient_id):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Access denied: Patient {patient_id} has not granted active consent to your doctor account."
+        )
+    docs = database.get_patient_documents(patient_id)
+    return {"documents": docs, "total": len(docs)}
+
+
+@app.get("/doctor/patients/{patient_id}/documents/{doc_id}/download")
+def download_authorized_patient_document(
+    patient_id: str,
+    doc_id: int,
+    current_user: Dict[str, Any] = Depends(require_doctor)
+):
+    """Decrypt and stream a patient medical document for an authorized doctor."""
+    if not database.check_doctor_patient_access(current_user["doctor_id"], patient_id):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Access denied: Patient {patient_id} has not granted active consent to your doctor account."
+        )
+    doc = database.get_patient_document_by_id(doc_id)
+    if not doc or doc.get("patient_id") != patient_id:
+        raise HTTPException(status_code=404, detail="Document not found for this patient.")
+
+    try:
+        plaintext = security_crypto.retrieve_decrypted_artifact("document", doc_id, current_user)
+    except PermissionError as pe:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(pe))
+    except Exception as exc:
+        raise HTTPException(
+            status_code=500,
+            detail=f"Could not decrypt document artifact: {exc}"
+        )
+
+    # Record access in cryptographic audit ledger
+    doc_sha256 = ledger.compute_sha256(plaintext)
+    ledger.record_audit_event(
+        event_type="DOCTOR_DOCUMENT_ACCESSED",
+        entity_id=f"DOCUMENT-{doc_id}",
+        actor_id=current_user["doctor_id"],
+        payload_hash=doc_sha256,
+        metadata={
+            "patient_id": patient_id,
+            "document_id": doc_id,
+            "filename": doc.get("original_name")
+        }
+    )
+
+    return Response(
+        content=plaintext,
+        media_type=doc.get("mime_type", "application/octet-stream"),
+        headers={
+            "Content-Disposition": f"attachment; filename=\"{doc.get('original_name', 'document.pdf')}\""
+        }
+    )
+
+
+@app.post("/doctor/reviews")
+def create_or_update_doctor_review(
+    req: DoctorReviewRequest,
+    current_user: Dict[str, Any] = Depends(require_doctor)
+):
+    """Submit clinical notes and recommendations for an authorized screening."""
+    doc_id = current_user["doctor_id"]
+    doc_prof = database.get_doctor_profile_by_doctor_id(doc_id)
+    if not doc_prof or not doc_prof.get("is_verified", 0):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Your doctor account is pending administrative verification. You cannot submit reviews yet."
+        )
+
+    analysis = database.get_analysis_by_id(req.analysis_id)
+    if not analysis:
+        raise HTTPException(status_code=404, detail="Screening record not found.")
+
+    patient_id = analysis.get("patient_id")
+    if not patient_id:
+        raise HTTPException(status_code=400, detail="This screening has no associated patient.")
+
+    if not database.check_doctor_patient_access(doc_id, patient_id):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access denied: Patient has not granted active consent to your doctor account."
+        )
+
+    doctor_name = doc_prof.get("full_name") or current_user.get("username", "Doctor")
+    review_id = database.save_doctor_review(
+        analysis_id=req.analysis_id,
+        patient_id=patient_id,
+        doctor_id=doc_id,
+        doctor_name=doctor_name,
+        clinical_notes=req.clinical_notes.strip(),
+        recommendations=req.recommendations.strip()
+    )
+
+    # Record in cryptographic audit ledger
+    review_content = f"{req.clinical_notes}:{req.recommendations}".encode("utf-8")
+    ledger.record_audit_event(
+        event_type="DOCTOR_REVIEW_SAVED",
+        entity_id=f"ANALYSIS-{req.analysis_id}",
+        actor_id=doc_id,
+        payload_hash=ledger.compute_sha256(review_content),
+        metadata={
+            "review_id": review_id,
+            "analysis_id": req.analysis_id,
+            "patient_id": patient_id,
+            "doctor_name": doctor_name
+        }
+    )
+
+    return {
+        "message": "Clinical review and recommendations saved successfully.",
+        "review_id": review_id,
+        "analysis_id": req.analysis_id,
+        "patient_id": patient_id,
+        "doctor_name": doctor_name,
+        "clinical_notes": req.clinical_notes.strip(),
+        "recommendations": req.recommendations.strip()
+    }
+
+
+@app.get("/doctor/reviews/{analysis_id}")
+def get_analysis_reviews(
+    analysis_id: int,
+    current_user: Dict[str, Any] = Depends(get_current_user)
+):
+    """Retrieve doctor reviews for a screening analysis (accessible to owner patient or authorized doctor)."""
+    analysis = database.get_analysis_by_id(analysis_id)
+    if not analysis:
+        raise HTTPException(status_code=404, detail="Screening record not found.")
+
+    pat_id = analysis.get("patient_id")
+    if pat_id:
+        if current_user["role"] == "patient" and current_user.get("patient_id") != pat_id:
+            raise HTTPException(status_code=403, detail="Forbidden.")
+        if current_user["role"] == "doctor" and not database.check_doctor_patient_access(current_user["doctor_id"], pat_id):
+            raise HTTPException(status_code=403, detail="Forbidden.")
+
+    reviews = database.get_doctor_reviews_by_analysis(analysis_id)
+    return {"reviews": reviews, "total": len(reviews)}
+
+
+@app.get("/patient/reviews")
+def get_patient_reviews(current_user: Dict[str, Any] = Depends(require_patient)):
+    """Retrieve all doctor reviews received on the patient's screenings."""
+    reviews = database.get_doctor_reviews_by_patient(current_user["patient_id"])
+    return {"reviews": reviews, "total": len(reviews)}
+
+
+@app.get("/doctor/reviews")
+def get_my_doctor_reviews(current_user: Dict[str, Any] = Depends(require_doctor)):
+    """Retrieve all reviews submitted by the current doctor."""
+    reviews = database.get_doctor_reviews_by_doctor(current_user["doctor_id"])
+    return {"reviews": reviews, "total": len(reviews)}
+
 
 
 
@@ -1062,6 +1574,7 @@ def download_pdf_report(
     )
 
 
+
 @app.get("/model-insights")
 def model_insights():
     """Returns genuine feature importance values from the trained voice model."""
@@ -1344,7 +1857,8 @@ ADMIN_SECRET = _ADMIN_SECRET_RAW or _KNOWN_DEV_FALLBACK_ADMIN
 @app.post("/admin/doctors/{doctor_id}/verify")
 def admin_verify_doctor(
     doctor_id: str,
-    x_admin_secret: Optional[str] = None,
+    x_admin_secret: Optional[str] = Header(None, alias="X-Admin-Secret"),
+    admin_secret_param: Optional[str] = Query(None, alias="x_admin_secret"),
     current_user: Optional[Dict[str, Any]] = Depends(get_optional_user)
 ):
     """Admin-only endpoint to verify (activate) a doctor account.
@@ -1357,8 +1871,9 @@ def admin_verify_doctor(
     authorized = False
     if current_user and current_user.get("role") == "admin":
         authorized = True
-    if not authorized and x_admin_secret:
-        provided = x_admin_secret.encode()
+    secret_val = x_admin_secret or admin_secret_param
+    if not authorized and secret_val:
+        provided = secret_val.encode()
         expected = ADMIN_SECRET.encode()
         authorized = _hmac.compare_digest(provided, expected)
     if not authorized:

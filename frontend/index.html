@@ -22,7 +22,7 @@
                 <span class="brand-name">Voice<span>Check</span></span>
             </a>
 
-            <div class="nav-label">MAIN SCREENING</div>
+            <div class="nav-label" id="navLabelMain">MAIN SCREENING</div>
             <nav class="nav-menu">
                 <a class="nav-item active" href="#home" data-tab="home" id="tabNavHome">
                     <span class="nav-icon" aria-hidden="true">🏠</span> Home
@@ -41,7 +41,7 @@
                 </a>
             </nav>
 
-            <div class="nav-label">CLINICAL PORTAL (PHASE 2)</div>
+            <div class="nav-label" id="navLabelClinical">CLINICAL PORTAL</div>
             <nav class="nav-menu">
                 <a class="nav-item" href="#patient" data-tab="patient" id="tabNavPatient">
                     <span class="nav-icon" aria-hidden="true">👤</span> Patient Portal
@@ -51,7 +51,7 @@
                 </a>
             </nav>
 
-            <div class="nav-label">RESEARCH &amp; TOOLS</div>
+            <div class="nav-label" id="navLabelTools">RESEARCH &amp; TOOLS</div>
             <nav class="nav-menu">
                 <a class="nav-item" href="#model-eval" data-tab="model-eval" id="tabNavEval">
                     <span class="nav-icon" aria-hidden="true">📈</span> How Well AI Works
@@ -189,11 +189,11 @@
                             <!-- Status / Error Notification -->
                             <div class="form-error hidden" id="formError" role="alert"></div>
 
-                            <!-- Recording Metadata & Task Context (Phase 1) -->
+                            <!-- Recording Metadata & Task Context -->
                             <div class="metadata-input-card">
                                 <div class="meta-section-header">
                                     <span class="meta-header-icon">📋</span>
-                                    <strong>Recording Context &amp; Metadata (Phase 1)</strong>
+                                    <strong>Recording Context &amp; Environment</strong>
                                 </div>
                                 <div class="metadata-form-grid">
                                     <div class="meta-input-group">
@@ -331,9 +331,9 @@
                                     </div>
                                 </div>
 
-                                <!-- Recording Context & Metadata Card (Phase 1) -->
+                                <!-- Recording Context & Environment Display Card -->
                                 <div class="metadata-display-card hidden" id="metadataDisplayCard">
-                                    <div class="meta-display-heading">Session &amp; Recording Context (Phase 1)</div>
+                                    <div class="meta-display-heading">Session &amp; Recording Details</div>
                                     <div class="meta-display-grid">
                                         <div class="meta-badge-item"><span>🎙️</span> <strong>Device:</strong> <span id="metaDispDevice">—</span></div>
                                         <div class="meta-badge-item"><span>🏢</span> <strong>Environment:</strong> <span id="metaDispEnv">—</span></div>
@@ -705,16 +705,16 @@
                         </div>
                     </div>
 
-                    <!-- PHASE 4: CRYPTOGRAPHIC INTEGRITY VERIFIER & LEDGER STATUS -->
+                    <!-- CRYPTOGRAPHIC INTEGRITY VERIFIER & LEDGER STATUS -->
                     <div class="panel" style="margin-top: 22px;" id="reportVerifierPanel">
                         <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 14px;">
                             <div>
-                                <span class="portal-badge" style="background: rgba(16,185,129,0.15); color: #34d399; border: 1px solid rgba(16,185,129,0.3); padding: 3px 8px; border-radius: 4px; font-size: 0.75rem; font-weight: 600;">PHASE 4 BLOCKCHAIN LEDGER</span>
-                                <h3 style="margin-top: 6px; font-size: 1.1rem;">Cryptographic Report Integrity Verifier</h3>
-                                <p style="font-size: 0.85rem; color: #8ea3b9; margin: 4px 0 0 0;">Upload or select any PDF report to verify its SHA-256 hash against the tamper-evident hash chain.</p>
+                                <span class="portal-badge" style="background: rgba(16,185,129,0.15); color: #34d399; border: 1px solid rgba(16,185,129,0.3); padding: 3px 8px; border-radius: 4px; font-size: 0.75rem; font-weight: 600;">SECURITY AUDIT VERIFIER</span>
+                                <h3 style="margin-top: 6px; font-size: 1.1rem;">Screening Report Integrity Check</h3>
+                                <p style="font-size: 0.85rem; color: #8ea3b9; margin: 4px 0 0 0;">Upload or select any PDF report to verify that its cryptographic hash matches the tamper-evident audit record.</p>
                             </div>
                             <div style="display: flex; gap: 8px; align-items: center;">
-                                <span id="ledgerIntegrityBadge" class="delta-badge neutral" style="font-size: 0.82rem; padding: 4px 10px;">Checking ledger...</span>
+                                <span id="ledgerIntegrityBadge" class="delta-badge neutral" style="font-size: 0.82rem; padding: 4px 10px;">Checking audit log...</span>
                                 <button type="button" class="btn-small secondary" id="checkLedgerIntegrityBtn" style="font-size: 0.8rem;">Verify Chain Integrity</button>
                             </div>
                         </div>
@@ -740,20 +740,19 @@
             <!-- TAB 5: COMPARE TWO RESULTS -->
             <div class="tab-pane hidden" id="pane-compare">
                 <section class="page-heading">
-                    <div class="eyebrow">LONGITUDINAL COMPARISON &amp; TRENDS (PHASE 3)</div>
-                    <h1>Longitudinal Speech <span>Comparison &amp; Analytics.</span></h1>
+                    <div class="eyebrow">SCREENING COMPARISON &amp; TRENDS</div>
+                    <h1>Compare Past Results &amp; <span>Voice Trends.</span></h1>
                     <p class="lead-text">
                         Compare acoustic biomarkers, pause metrics, and linguistic features across sequential speech screenings. Variations reflect experimental acoustic characteristics, not a medical confirmation.
                     </p>
                 </section>
 
                 <section class="tab-card-container">
-                    <!-- Phase 3 Longitudinal Patient Comparison Panel -->
+                    <!-- Patient Voice Checks Comparison Panel -->
                     <div class="panel" id="longitudinalHeaderPanel" style="margin-bottom: 20px;">
                         <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px;">
                             <div>
-                                <span class="portal-badge" style="background: rgba(59,130,246,0.15); color: #60a5fa; border: 1px solid rgba(59,130,246,0.3); padding: 3px 8px; border-radius: 4px; font-size: 0.75rem; font-weight: 600;">PHASE 3 LONGITUDINAL</span>
-                                <h3 style="margin-top: 6px; font-size: 1.15rem;" id="longitudinalPatientTitle">Patient Longitudinal Speech Comparison</h3>
+                                <h3 style="font-size: 1.15rem; margin: 0;" id="longitudinalPatientTitle">Sequential Screening Sessions</h3>
                                 <p style="font-size: 0.85rem; color: #8ea3b9; margin: 4px 0 0 0;" id="longitudinalPatientSubtitle">Track voice dynamics, pause ratios, and speech rate across sequential screening sessions.</p>
                             </div>
                             <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;" id="longitudinalPatientSelectorGroup">
@@ -1181,38 +1180,187 @@
                 </section>
             </div>
 
-            <!-- TAB 11: PATIENT PORTAL (PHASE 2) -->
+            <!-- TAB 11: PATIENT PORTAL -->
             <div class="tab-pane hidden" id="pane-patient">
                 <section class="page-heading">
-                    <div class="eyebrow">PATIENT CLINICAL PORTAL (PHASE 2)</div>
-                    <h1>My Profile &amp; <span>Doctor Access Consent.</span></h1>
+                    <div class="eyebrow">PATIENT HEALTH PORTAL</div>
+                    <h1 id="patientGreeting">Welcome to Your <span>Patient Portal.</span></h1>
                     <p class="lead-text">
-                        Manage your patient profile, view your personal screening history, and securely grant or revoke doctor viewing permissions.
+                        View your personal profile, previous voice checks, uploaded medical records, and manage doctor viewing permissions with complete privacy control.
                     </p>
+                    <div style="margin-top: 10px; font-size: 0.85rem; color: #94a3b8; background: rgba(30, 41, 59, 0.6); padding: 8px 14px; border-radius: 6px; border-left: 3px solid #38bdf8;">
+                        ℹ️ <strong>Screening Notice:</strong> Voice checks evaluate acoustic speech characteristics for early observation. They are experimental patterns and do not constitute a medical diagnosis.
+                    </div>
                 </section>
 
                 <section class="tab-card-container">
-                    <!-- Patient Profile Banner -->
+                    <!-- Section A: Patient Profile & Account Information -->
                     <div class="portal-profile-banner" id="patientProfileBanner">
                         <div>
-                            <h2 id="patientDisplayName">Patient Account</h2>
-                            <div style="margin-top: 6px; display: flex; gap: 10px; align-items: center;">
-                                <span class="portal-id-badge" id="patientDisplayId">PAT-PENDING</span>
-                                <span class="portal-status-pill granted" id="patientRoleBadge">Patient Role</span>
+                            <div style="display: flex; justify-content: space-between; align-items: flex-start; flex-wrap: wrap; gap: 10px;">
+                                <div>
+                                    <h2 id="patientDisplayName">Patient Account</h2>
+                                    <div style="margin-top: 6px; display: flex; gap: 10px; align-items: center; flex-wrap: wrap;">
+                                        <span class="portal-id-badge" id="patientDisplayId">PAT-PENDING</span>
+                                        <span class="portal-status-pill granted" id="patientRoleBadge">Patient Account</span>
+                                        <span class="portal-status-pill granted" id="patientConsentPill">Voice Processing Consent: Active</span>
+                                    </div>
+                                </div>
+                                <button type="button" class="btn-small secondary" id="editPatientProfileBtn" style="font-size: 0.82rem;">Edit Contact Info</button>
                             </div>
-                            <div id="patientProfileDetails" style="margin-top: 10px; font-size: 0.85rem; color: #cbd5e1; line-height: 1.6;">
+                            <div id="patientProfileDetails" style="margin-top: 12px; font-size: 0.85rem; color: #cbd5e1; line-height: 1.6;">
                                 <!-- Populated dynamically -->
                             </div>
                         </div>
                     </div>
 
-                    <!-- Doctor Access Management Section -->
+                    <!-- Edit Profile Form (collapsible) -->
+                    <div class="panel hidden" id="patientEditProfilePanel" style="margin-bottom: 20px;">
+                        <div class="section-heading">
+                            <span class="heading-icon" aria-hidden="true">✏️</span>
+                            <div>
+                                <h3>Update Profile &amp; Preferences</h3>
+                                <p>Manage your contact phone and preferred communication language.</p>
+                            </div>
+                        </div>
+                        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px; margin-top: 12px;">
+                            <div>
+                                <label for="editPatientPhone" style="font-size: 0.82rem; color: #94a3b8; display: block; margin-bottom: 4px;">Contact Phone Number</label>
+                                <input type="tel" id="editPatientPhone" class="form-input" placeholder="e.g. +1 555-0199">
+                            </div>
+                            <div>
+                                <label for="editPatientLanguage" style="font-size: 0.82rem; color: #94a3b8; display: block; margin-bottom: 4px;">Preferred Language</label>
+                                <select id="editPatientLanguage" class="form-select">
+                                    <option value="English">English</option>
+                                    <option value="Spanish">Spanish</option>
+                                    <option value="French">French</option>
+                                    <option value="German">German</option>
+                                    <option value="Hindi">Hindi</option>
+                                    <option value="Mandarin">Mandarin</option>
+                                    <option value="Other">Other</option>
+                                </select>
+                            </div>
+                        </div>
+                        <div style="margin-top: 14px; display: flex; gap: 10px;">
+                            <button type="button" class="btn-action primary" id="savePatientProfileBtn" style="padding: 7px 16px; font-size: 0.85rem;">Save Changes</button>
+                            <button type="button" class="btn-small secondary" id="cancelPatientProfileBtn">Cancel</button>
+                            <span id="patientProfileSaveMsg" style="font-size: 0.85rem; align-self: center;"></span>
+                        </div>
+                    </div>
+
+                    <!-- Section B: Quick Start Voice Check Callout -->
+                    <div class="panel" style="margin-bottom: 24px; background: linear-gradient(135deg, rgba(30, 41, 59, 0.7), rgba(15, 23, 42, 0.8)); border: 1px solid #334155;">
+                        <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 14px;">
+                            <div>
+                                <h3 style="font-size: 1.1rem; margin: 0; color: #f8fafc;">Start a Voice Check</h3>
+                                <p style="font-size: 0.85rem; color: #94a3b8; margin: 4px 0 0 0;">
+                                    Record your voice using the microphone or upload an audio file. The check takes under 1 minute.
+                                </p>
+                            </div>
+                            <div style="display: flex; gap: 10px;">
+                                <button type="button" class="btn-action primary" id="patientStartCheckBtn" style="padding: 8px 18px; font-size: 0.85rem;">
+                                    🎙️ Start a Voice Check
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Section C: Previous Voice Checks -->
                     <div class="panel" style="margin-bottom: 24px;">
+                        <div class="section-heading">
+                            <span class="heading-icon" aria-hidden="true">📋</span>
+                            <div>
+                                <h2>Previous Voice Checks</h2>
+                                <p>Review results and download confidential PDF reports for your past voice screenings.</p>
+                            </div>
+                        </div>
+                        <div class="table-responsive">
+                            <table class="data-table" id="patientHistoryTable">
+                                <thead>
+                                    <tr>
+                                        <th>Date &amp; Time</th>
+                                        <th>Speech Task</th>
+                                        <th>Recording Details</th>
+                                        <th>Screening Result</th>
+                                        <th>Voice Clarity &amp; Steadiness</th>
+                                        <th>Report</th>
+                                    </tr>
+                                </thead>
+                                <tbody id="patientHistoryTableBody">
+                                    <tr><td colspan="6" class="text-center">Loading personal screenings...</td></tr>
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
+
+                    <!-- Section D: My Medical Records -->
+                    <div class="panel" style="margin-bottom: 24px;" id="patientDocumentsSection">
+                        <div class="section-heading">
+                            <span class="heading-icon" aria-hidden="true">📁</span>
+                            <div>
+                                <h2>My Medical Records</h2>
+                                <p>Upload prior medical reports, neurological summaries, or scans (PDF, PNG, JPG up to 15MB). Stored securely with authenticated encryption.</p>
+                            </div>
+                        </div>
+
+                        <!-- Document Upload Card -->
+                        <div style="background: rgba(15, 23, 42, 0.6); border: 1px solid #24354a; border-radius: 8px; padding: 16px; margin-bottom: 18px;">
+                            <h3 style="font-size: 0.95rem; margin: 0 0 10px 0; color: #93c5fd;">Upload a Medical Document</h3>
+                            <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px;">
+                                <div>
+                                    <label for="patientDocFile" style="font-size: 0.8rem; color: #94a3b8; display: block; margin-bottom: 4px;">Select File (PDF, PNG, JPG - max 15MB)</label>
+                                    <input type="file" id="patientDocFile" accept=".pdf,.png,.jpg,.jpeg,image/png,image/jpeg,application/pdf" class="form-input" style="padding: 5px; font-size: 0.85rem;">
+                                </div>
+                                <div>
+                                    <label for="patientDocType" style="font-size: 0.8rem; color: #94a3b8; display: block; margin-bottom: 4px;">Document Category</label>
+                                    <select id="patientDocType" class="form-select">
+                                        <option value="Previous Screening">Previous Screening</option>
+                                        <option value="Neurological Assessment">Neurological Assessment</option>
+                                        <option value="Brain Scan / Imaging">Brain Scan / Imaging</option>
+                                        <option value="Lab Results">Lab Results</option>
+                                        <option value="General Health Record">General Health Record</option>
+                                    </select>
+                                </div>
+                                <div>
+                                    <label for="patientDocDesc" style="font-size: 0.8rem; color: #94a3b8; display: block; margin-bottom: 4px;">Notes / Description (Optional)</label>
+                                    <input type="text" id="patientDocDesc" class="form-input" placeholder="e.g. Memory clinic summary 2026">
+                                </div>
+                            </div>
+                            <div style="margin-top: 12px; display: flex; align-items: center; gap: 12px;">
+                                <button type="button" class="btn-action primary" id="uploadPatientDocBtn" style="padding: 7px 18px; font-size: 0.85rem;">
+                                    🔒 Upload Encrypted Document
+                                </button>
+                                <span id="patientDocUploadStatus" style="font-size: 0.85rem;"></span>
+                            </div>
+                        </div>
+
+                        <!-- Documents List Table -->
+                        <div class="table-responsive">
+                            <table class="data-table" id="patientDocumentsTable">
+                                <thead>
+                                    <tr>
+                                        <th>File Name</th>
+                                        <th>Document Category</th>
+                                        <th>File Size</th>
+                                        <th>Uploaded On</th>
+                                        <th>Description</th>
+                                        <th>Actions</th>
+                                    </tr>
+                                </thead>
+                                <tbody id="patientDocumentsTableBody">
+                                    <tr><td colspan="6" class="text-center">Loading medical documents...</td></tr>
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
+
+                    <!-- Section E: Doctor Access Management -->
+                    <div class="panel" style="margin-bottom: 24px;" id="patientGrantsSection">
                         <div class="section-heading">
                             <span class="heading-icon" aria-hidden="true">🤝</span>
                             <div>
-                                <h2>Patient-Controlled Doctor Access Grants</h2>
-                                <p>Doctors can only review your screening results if you explicitly grant them permission. You can revoke access at any time.</p>
+                                <h2>Share Records With Doctor</h2>
+                                <p>Doctors can only review your screening results and documents if you explicitly grant them permission. You can revoke access at any time with immediate effect.</p>
                             </div>
                         </div>
 
@@ -1244,6 +1392,9 @@
                                 <span class="meta-header-icon">➕</span>
                                 <strong>Grant Access to a Verified Doctor</strong>
                             </div>
+                            <p style="font-size: 0.82rem; color: #94a3b8; margin: 4px 0 12px 0;">
+                                What doctors can see: your voice measurements, previous screening results, and shared medical documents.
+                            </p>
                             <div class="metadata-form-grid">
                                 <div class="meta-input-group">
                                     <label for="selectDoctorToGrant">Select Doctor</label>
@@ -1263,57 +1414,56 @@
                         </div>
                     </div>
 
-                    <!-- Personal Screening History -->
-                    <div class="panel">
+                    <!-- Section F: Doctor's Observations on My Checks -->
+                    <div class="panel" style="margin-bottom: 24px;" id="patientReviewsSection">
                         <div class="section-heading">
-                            <span class="heading-icon" aria-hidden="true">📋</span>
+                            <span class="heading-icon" aria-hidden="true">🩺</span>
                             <div>
-                                <h2>My Speech Screenings History</h2>
-                                <p>Screenings associated with your patient account.</p>
+                                <h2>Doctor's Observations &amp; Recommendations</h2>
+                                <p>Professional observations and recommendations provided by your authorized doctors on previous screenings.</p>
                             </div>
                         </div>
                         <div class="table-responsive">
-                            <table class="data-table" id="patientHistoryTable">
+                            <table class="data-table" id="patientReviewsTable">
                                 <thead>
                                     <tr>
-                                        <th>Date &amp; Time</th>
-                                        <th>Recording Task</th>
-                                        <th>Device &amp; Environment</th>
-                                        <th>Pattern Score</th>
-                                        <th>Quality</th>
-                                        <th>Report</th>
+                                        <th>Date</th>
+                                        <th>Doctor Name</th>
+                                        <th>Screening Date</th>
+                                        <th>Doctor's Observations</th>
+                                        <th>Follow-up Recommendations</th>
                                     </tr>
                                 </thead>
-                                <tbody id="patientHistoryTableBody">
-                                    <tr><td colspan="6" class="text-center">Loading personal screenings...</td></tr>
+                                <tbody id="patientReviewsTableBody">
+                                    <tr><td colspan="5" class="text-center">No doctor reviews recorded yet.</td></tr>
                                 </tbody>
                             </table>
                         </div>
                     </div>
 
-                    <!-- PHASE 4: PATIENT CRYPTOGRAPHIC AUDIT TRAIL -->
+                    <!-- Section G: Record Access History (Audit Ledger) -->
                     <div class="panel" style="margin-top: 22px;">
                         <div class="section-heading">
                             <span class="heading-icon" aria-hidden="true">&#x1F510;</span>
                             <div>
-                                <h2>Patient Audit Trail &amp; Cryptographic Log</h2>
-                                <p>Tamper-evident, hash-linked log of screening generations, doctor access grants, and consent revocations</p>
+                                <h2>Record Access &amp; Security Audit History</h2>
+                                <p>Tamper-evident, hash-verified log of report creation, doctor reviews, and permission changes.</p>
                             </div>
                         </div>
                         <div class="table-responsive">
                             <table class="data-table" id="patientAuditTrailTable">
                                 <thead>
                                     <tr>
-                                        <th>Block #</th>
-                                        <th>Timestamp</th>
-                                        <th>Event Type</th>
-                                        <th>Entity Reference</th>
-                                        <th>SHA-256 Payload Hash</th>
-                                        <th>Fabric Tx ID</th>
+                                        <th>Log #</th>
+                                        <th>Date &amp; Time</th>
+                                        <th>Activity / Event</th>
+                                        <th>Record Reference</th>
+                                        <th>Security Hash (SHA-256)</th>
+                                        <th>Audit Reference ID</th>
                                     </tr>
                                 </thead>
                                 <tbody id="patientAuditTrailTableBody">
-                                    <tr><td colspan="6" class="text-center">Loading cryptographic audit trail...</td></tr>
+                                    <tr><td colspan="6" class="text-center">Loading record access history...</td></tr>
                                 </tbody>
                             </table>
                         </div>
@@ -1321,13 +1471,13 @@
                 </section>
             </div>
 
-            <!-- TAB 12: DOCTOR DASHBOARD (PHASE 2) -->
+            <!-- TAB 12: DOCTOR CLINICAL WORKSPACE -->
             <div class="tab-pane hidden" id="pane-doctor">
                 <section class="page-heading">
-                    <div class="eyebrow">CLINICAL DASHBOARD (PHASE 2)</div>
-                    <h1>Doctor Workspace &amp; <span>Authorized Patient Records.</span></h1>
+                    <div class="eyebrow">CLINICIAN WORKSPACE</div>
+                    <h1 id="doctorGreeting">Doctor Workspace &amp; <span>Authorized Patient Records.</span></h1>
                     <p class="lead-text">
-                        Review acoustic biomarkers, speech patterns, and clinical reports for patients who have granted your account viewing consent.
+                        Review voice measurements, speech patterns, and medical records for patients who have granted your account viewing consent.
                     </p>
                 </section>
 
@@ -1336,7 +1486,7 @@
                     <div class="portal-profile-banner" id="doctorProfileBanner">
                         <div>
                             <h2 id="doctorDisplayName">Doctor Account</h2>
-                            <div style="margin-top: 6px; display: flex; gap: 10px; align-items: center;">
+                            <div style="margin-top: 6px; display: flex; gap: 10px; align-items: center; flex-wrap: wrap;">
                                 <span class="portal-id-badge" id="doctorDisplayId">DOC-PENDING</span>
                                 <span class="portal-status-pill granted" id="doctorVerifiedBadge">Verified Clinician</span>
                             </div>
@@ -1346,13 +1496,26 @@
                         </div>
                     </div>
 
-                    <!-- Authorized Patients Table -->
-                    <div class="panel" style="margin-bottom: 24px;">
+                    <!-- Unverified Warning Banner (shown if is_verified === 0) -->
+                    <div class="panel hidden" id="doctorUnverifiedBanner" style="background: rgba(245, 158, 11, 0.15); border: 1px solid rgba(245, 158, 11, 0.35); color: #fde68a; padding: 16px; margin-bottom: 24px; border-radius: 8px;">
+                        <div style="display: flex; gap: 12px; align-items: flex-start;">
+                            <span style="font-size: 1.5rem;">⏳</span>
+                            <div>
+                                <strong style="color: #fbbf24; font-size: 1rem;">Account Pending Administrative Verification:</strong>
+                                <p style="font-size: 0.85rem; margin: 4px 0 0 0; color: #fef3c7;">
+                                    Your doctor registration has been received and is waiting for license confirmation by a clinic administrator. You will be able to review patient records once approved.
+                                </p>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Section A: Authorized Patients Table -->
+                    <div class="panel" style="margin-bottom: 24px;" id="doctorPatientsPanel">
                         <div class="section-heading">
                             <span class="heading-icon" aria-hidden="true">👥</span>
                             <div>
                                 <h2>Authorized Patients Under Care</h2>
-                                <p>Only patients who have granted active consent are listed below. Access is automatically enforced by backend Role-Based Access Control.</p>
+                                <p>Only patients who have granted active consent to your account appear below. Revocations take effect immediately.</p>
                             </div>
                         </div>
                         <div class="table-responsive">
@@ -1374,53 +1537,151 @@
                         </div>
                     </div>
 
-                    <!-- Selected Patient Detailed Screening Review -->
-                    <div class="panel hidden" id="doctorPatientReviewSection">
+                    <!-- Section B: Selected Patient Detailed File -->
+                    <div class="panel hidden" id="doctorPatientReviewSection" style="margin-bottom: 24px;">
                         <div class="section-heading">
                             <span class="heading-icon" aria-hidden="true">🔍</span>
                             <div>
-                                <h2 id="doctorSelectedPatientTitle">Patient Screening Review</h2>
-                                <p id="doctorSelectedPatientSubtitle">Detailed acoustic biomarkers and speech metrics</p>
+                                <h2 id="doctorSelectedPatientTitle">Patient Record File</h2>
+                                <p id="doctorSelectedPatientSubtitle">Detailed voice measurements and shared documents</p>
+                            </div>
+                        </div>
+
+                        <!-- Sub-section: Shared Patient Medical Documents -->
+                        <div style="margin-bottom: 20px;">
+                            <h3 style="font-size: 0.95rem; margin-bottom: 8px; color: #93c5fd;">Shared Medical Documents:</h3>
+                            <div class="table-responsive">
+                                <table class="data-table" id="doctorPatientDocsTable">
+                                    <thead>
+                                        <tr>
+                                            <th>File Name</th>
+                                            <th>Category</th>
+                                            <th>Size</th>
+                                            <th>Uploaded On</th>
+                                            <th>Description</th>
+                                            <th>Action</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody id="doctorPatientDocsTableBody">
+                                        <tr><td colspan="6" class="text-center">Loading shared documents...</td></tr>
+                                    </tbody>
+                                </table>
+                            </div>
+                        </div>
+
+                        <!-- Sub-section: Speech Screenings -->
+                        <div>
+                            <h3 style="font-size: 0.95rem; margin-bottom: 8px; color: #93c5fd;">Speech Screenings History:</h3>
+                            <div class="table-responsive">
+                                <table class="data-table" id="doctorPatientScreeningsTable">
+                                    <thead>
+                                        <tr>
+                                            <th>Date</th>
+                                            <th>Speech Task</th>
+                                            <th>Recording Details</th>
+                                            <th>AI Screening Result</th>
+                                            <th>Quality</th>
+                                            <th>Actions</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody id="doctorPatientScreeningsTableBody">
+                                        <!-- Populated on click -->
+                                    </tbody>
+                                </table>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Section C: Doctor Clinical Review Editor -->
+                    <div class="panel hidden" id="doctorReviewEditorSection" style="margin-bottom: 24px;">
+                        <div class="section-heading">
+                            <span class="heading-icon" aria-hidden="true">✍️</span>
+                            <div>
+                                <h2 id="reviewEditorTitle">Provide Clinical Feedback</h2>
+                                <p id="reviewEditorSubtitle">Enter clinical observations and follow-up guidance for this screening.</p>
+                            </div>
+                        </div>
+
+                        <!-- AI Screening Context Card -->
+                        <div style="background: rgba(15, 23, 42, 0.6); border: 1px solid #24354a; border-radius: 8px; padding: 14px; margin-bottom: 16px;">
+                            <div style="font-size: 0.8rem; text-transform: uppercase; color: #94a3b8; letter-spacing: 0.05em;">AI Screening Finding:</div>
+                            <div id="reviewEditorAiSummary" style="font-size: 0.95rem; margin-top: 4px; font-weight: 500;"></div>
+                            <small style="display: block; margin-top: 4px; color: #94a3b8; font-size: 0.78rem;">
+                                Note: The AI observation is strictly separated from your clinical assessment.
+                            </small>
+                        </div>
+
+                        <form id="doctorReviewForm">
+                            <input type="hidden" id="reviewAnalysisId">
+                            <div class="form-group" style="margin-bottom: 14px;">
+                                <label for="reviewClinicalNotes" style="font-size: 0.85rem; color: #cbd5e1; display: block; margin-bottom: 6px;">
+                                    <strong>Doctor's Observations &amp; Notes:</strong>
+                                </label>
+                                <textarea id="reviewClinicalNotes" rows="4" class="form-input" required placeholder="Enter clinical assessment, vocal symptoms noticed, or test observations..."></textarea>
+                            </div>
+                            <div class="form-group" style="margin-bottom: 14px;">
+                                <label for="reviewRecommendations" style="font-size: 0.85rem; color: #cbd5e1; display: block; margin-bottom: 6px;">
+                                    <strong>Follow-up Recommendations for Patient:</strong>
+                                </label>
+                                <textarea id="reviewRecommendations" rows="3" class="form-input" required placeholder="e.g. Schedule repeat check in 30 days, formal neuropsychological assessment, speech therapy evaluation..."></textarea>
+                            </div>
+                            <div style="display: flex; gap: 10px; align-items: center;">
+                                <button type="submit" class="btn-action primary" id="saveDoctorReviewBtn" style="padding: 8px 20px; font-size: 0.85rem;">
+                                    💾 Save Observations &amp; Recommendations
+                                </button>
+                                <button type="button" class="btn-small secondary" id="cancelDoctorReviewBtn">Cancel</button>
+                                <span id="doctorReviewSaveStatus" style="font-size: 0.85rem;"></span>
+                            </div>
+                        </form>
+                    </div>
+
+                    <!-- Section D: Past Doctor's Observations -->
+                    <div class="panel" style="margin-bottom: 24px;" id="doctorMyReviewsSection">
+                        <div class="section-heading">
+                            <span class="heading-icon" aria-hidden="true">📝</span>
+                            <div>
+                                <h2>Doctor's Observations &amp; Recommendations</h2>
+                                <p>Summary of all professional reviews you have completed for your patients.</p>
                             </div>
                         </div>
                         <div class="table-responsive">
-                            <table class="data-table" id="doctorPatientScreeningsTable">
+                            <table class="data-table" id="doctorMyReviewsTable">
                                 <thead>
                                     <tr>
                                         <th>Date</th>
-                                        <th>Task</th>
-                                        <th>Device / Environment</th>
-                                        <th>AI Prediction</th>
-                                        <th>Quality</th>
-                                        <th>Clinical Actions</th>
+                                        <th>Patient Name</th>
+                                        <th>Screening Date</th>
+                                        <th>AI Result</th>
+                                        <th>Doctor's Observations</th>
+                                        <th>Follow-up Recommendations</th>
                                     </tr>
                                 </thead>
-                                <tbody id="doctorPatientScreeningsTableBody">
-                                    <!-- Populated on click -->
+                                <tbody id="doctorMyReviewsTableBody">
+                                    <tr><td colspan="6" class="text-center">No clinical reviews submitted yet.</td></tr>
                                 </tbody>
                             </table>
                         </div>
                     </div>
 
-                    <!-- PHASE 4: CLINICIAN AUDIT & ACCESS LOG -->
+                    <!-- Section E: Clinician Security Audit & Access Log -->
                     <div class="panel" style="margin-top: 22px;">
                         <div class="section-heading">
                             <span class="heading-icon" aria-hidden="true">&#x1F510;</span>
                             <div>
-                                <h2>Clinician Cryptographic Access &amp; Audit Log</h2>
-                                <p>Immutable ledger of authorized patient record accesses and clinical report downloads</p>
+                                <h2>Clinician Security Audit &amp; Access Log</h2>
+                                <p>Tamper-evident log of authorized patient record accesses, reviews, and clinical document downloads.</p>
                             </div>
                         </div>
                         <div class="table-responsive">
                             <table class="data-table" id="doctorAuditTrailTable">
                                 <thead>
                                     <tr>
-                                        <th>Block #</th>
-                                        <th>Timestamp</th>
-                                        <th>Event Type</th>
-                                        <th>Entity Reference</th>
-                                        <th>SHA-256 Payload Hash</th>
-                                        <th>Fabric Tx ID</th>
+                                        <th>Log #</th>
+                                        <th>Date &amp; Time</th>
+                                        <th>Activity / Event</th>
+                                        <th>Record Reference</th>
+                                        <th>Security Hash (SHA-256)</th>
+                                        <th>Audit Reference ID</th>
                                     </tr>
                                 </thead>
                                 <tbody id="doctorAuditTrailTableBody">
@@ -1432,90 +1693,150 @@
                 </section>
             </div>
 
-            <!-- Authentication Modal (Phase 2) -->
+            <!-- Authentication Modal -->
             <div class="modal-backdrop hidden" id="authModal">
-                <div class="modal-container">
+                <div class="modal-container" style="max-width: 520px;">
                     <button type="button" class="modal-close-btn" id="closeAuthModalBtn" aria-label="Close">&times;</button>
                     
                     <div class="modal-tabs">
                         <button type="button" class="modal-tab-btn active" id="authTabLoginBtn">Sign In</button>
-                        <button type="button" class="modal-tab-btn" id="authTabRegisterBtn">Create Account</button>
+                        <button type="button" class="modal-tab-btn" id="authTabPatientRegisterBtn">Patient Registration</button>
+                        <button type="button" class="modal-tab-btn" id="authTabDoctorRegisterBtn">Doctor Registration</button>
+                        <!-- Keep hidden legacy button for backward compatibility -->
+                        <button type="button" class="hidden" id="authTabRegisterBtn"></button>
                     </div>
 
                     <div class="auth-msg-banner hidden" id="authMsgBanner"></div>
 
-                    <!-- Sign In Form -->
+                    <!-- 1. Sign In Form -->
                     <form id="loginForm">
                         <div class="auth-form-group">
-                            <label for="loginUsername">Username</label>
-                            <input type="text" id="loginUsername" class="auth-input" required autocomplete="username" placeholder="e.g., alicesmith or drhouse">
+                            <label for="loginUsername">Username or Email Address</label>
+                            <input type="text" id="loginUsername" class="auth-input" required autocomplete="username" placeholder="e.g. alicesmith or name@example.com">
                         </div>
                         <div class="auth-form-group">
                             <label for="loginPassword">Password</label>
-                            <input type="password" id="loginPassword" class="auth-input" required autocomplete="current-password" placeholder="Enter password">
+                            <input type="password" id="loginPassword" class="auth-input" required autocomplete="current-password" placeholder="Enter your password">
                         </div>
                         <button type="submit" class="btn-auth-submit" id="submitLoginBtn">Sign In</button>
+                        <p style="font-size: 0.78rem; color: #94a3b8; margin-top: 12px; text-align: center;">
+                            Need assistance with your account? Contact your clinic administrator.
+                        </p>
                     </form>
 
-                    <!-- Create Account Form -->
+                    <!-- 2. Patient Registration Form -->
+                    <form id="patientRegisterForm" class="hidden">
+                        <div class="auth-form-group">
+                            <label for="patientRegFullName">Full Name *</label>
+                            <input type="text" id="patientRegFullName" class="auth-input" required placeholder="e.g. Alice Smith">
+                        </div>
+                        <div class="auth-form-group">
+                            <label for="patientRegEmail">Email Address *</label>
+                            <input type="email" id="patientRegEmail" class="auth-input" required placeholder="alice@example.com">
+                        </div>
+                        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px;">
+                            <div class="auth-form-group">
+                                <label for="patientRegPassword">Password (min 6) *</label>
+                                <input type="password" id="patientRegPassword" class="auth-input" required placeholder="Create password">
+                            </div>
+                            <div class="auth-form-group">
+                                <label for="patientRegConfirmPassword">Confirm Password *</label>
+                                <input type="password" id="patientRegConfirmPassword" class="auth-input" required placeholder="Re-enter password">
+                            </div>
+                        </div>
+                        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px;">
+                            <div class="auth-form-group">
+                                <label for="patientRegDob">Date of Birth *</label>
+                                <input type="date" id="patientRegDob" class="auth-input" required>
+                            </div>
+                            <div class="auth-form-group">
+                                <label for="patientRegPhone">Phone Number</label>
+                                <input type="tel" id="patientRegPhone" class="auth-input" placeholder="e.g. +1 555-0199">
+                            </div>
+                        </div>
+                        <div class="auth-form-group">
+                            <label for="patientRegLanguage">Preferred Language</label>
+                            <select id="patientRegLanguage" class="auth-input">
+                                <option value="English">English</option>
+                                <option value="Spanish">Spanish</option>
+                                <option value="French">French</option>
+                                <option value="German">German</option>
+                                <option value="Hindi">Hindi</option>
+                                <option value="Mandarin">Mandarin</option>
+                                <option value="Other">Other</option>
+                            </select>
+                        </div>
+                        <div class="auth-form-group" style="margin-top: 10px;">
+                            <label style="display: flex; gap: 8px; align-items: flex-start; cursor: pointer; font-size: 0.82rem; color: #cbd5e1;">
+                                <input type="checkbox" id="patientRegConsent" required checked style="margin-top: 3px;">
+                                <span>I consent to the recording and processing of my voice data for experimental cognitive screening purposes. *</span>
+                            </label>
+                        </div>
+                        <button type="submit" class="btn-auth-submit" id="submitPatientRegisterBtn" style="margin-top: 14px;">
+                            Create Patient Account &amp; Sign In
+                        </button>
+                    </form>
+
+                    <!-- 3. Doctor Registration Form -->
+                    <form id="doctorRegisterForm" class="hidden">
+                        <div class="auth-form-group">
+                            <label for="doctorRegFullName">Full Name *</label>
+                            <input type="text" id="doctorRegFullName" class="auth-input" required placeholder="e.g. Dr. Robert House">
+                        </div>
+                        <div class="auth-form-group">
+                            <label for="doctorRegEmail">Email Address *</label>
+                            <input type="email" id="doctorRegEmail" class="auth-input" required placeholder="doctor@hospital.org">
+                        </div>
+                        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px;">
+                            <div class="auth-form-group">
+                                <label for="doctorRegPassword">Password (min 6) *</label>
+                                <input type="password" id="doctorRegPassword" class="auth-input" required placeholder="Create password">
+                            </div>
+                            <div class="auth-form-group">
+                                <label for="doctorRegConfirmPassword">Confirm Password *</label>
+                                <input type="password" id="doctorRegConfirmPassword" class="auth-input" required placeholder="Re-enter password">
+                            </div>
+                        </div>
+                        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px;">
+                            <div class="auth-form-group">
+                                <label for="doctorRegLicense">Medical License # *</label>
+                                <input type="text" id="doctorRegLicense" class="auth-input" required placeholder="e.g. MD-1234567">
+                            </div>
+                            <div class="auth-form-group">
+                                <label for="doctorRegSpecialization">Specialization *</label>
+                                <input type="text" id="doctorRegSpecialization" class="auth-input" required value="Neurology / Cognitive Assessment">
+                            </div>
+                        </div>
+                        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px;">
+                            <div class="auth-form-group">
+                                <label for="doctorRegHospital">Hospital / Clinic *</label>
+                                <input type="text" id="doctorRegHospital" class="auth-input" required placeholder="e.g. City Memory Clinic">
+                            </div>
+                            <div class="auth-form-group">
+                                <label for="doctorRegExperience">Years of Experience</label>
+                                <input type="number" id="doctorRegExperience" class="auth-input" min="0" placeholder="e.g. 10">
+                            </div>
+                        </div>
+                        <div class="auth-form-group">
+                            <label for="doctorRegPhone">Contact Phone Number</label>
+                            <input type="tel" id="doctorRegPhone" class="auth-input" placeholder="e.g. +1 555-0244">
+                        </div>
+                        <div style="background: rgba(245, 158, 11, 0.12); border: 1px solid rgba(245, 158, 11, 0.3); padding: 10px; border-radius: 6px; font-size: 0.8rem; color: #fde68a; margin: 10px 0;">
+                            ⚠️ <strong>Verification Notice:</strong> Doctor registrations require credential verification before patient files can be accessed.
+                        </div>
+                        <button type="submit" class="btn-auth-submit" id="submitDoctorRegisterBtn">
+                            Submit Doctor Registration
+                        </button>
+                    </form>
+
+                    <!-- Hidden legacy form to keep existing JS selectors stable if referenced -->
                     <form id="registerForm" class="hidden">
-                        <div class="auth-form-group">
-                            <label>Account Role</label>
-                            <div class="auth-role-toggle">
-                                <div class="auth-role-option active" id="roleOptionPatient" data-role="patient">
-                                    <span>👤</span> Patient
-                                </div>
-                                <div class="auth-role-option" id="roleOptionDoctor" data-role="doctor">
-                                    <span>🩺</span> Doctor
-                                </div>
-                            </div>
-                        </div>
-                        <div class="auth-form-group">
-                            <label for="regUsername">Username</label>
-                            <input type="text" id="regUsername" class="auth-input" required placeholder="Choose a username (min 3 chars)">
-                        </div>
-                        <div class="auth-form-group">
-                            <label for="regEmail">Email Address</label>
-                            <input type="email" id="regEmail" class="auth-input" required placeholder="name@example.com">
-                        </div>
-                        <div class="auth-form-group">
-                            <label for="regPassword">Password</label>
-                            <input type="password" id="regPassword" class="auth-input" required placeholder="Min 6 characters">
-                        </div>
-                        <div class="auth-form-group">
-                            <label for="regFullName">Full Name</label>
-                            <input type="text" id="regFullName" class="auth-input" required placeholder="e.g., Alice Smith or Dr. Gregory House">
-                        </div>
-
-                        <!-- Patient-specific fields -->
-                        <div id="patientExtraFields">
-                            <div class="auth-form-group">
-                                <label for="regDob">Date of Birth (Optional)</label>
-                                <input type="date" id="regDob" class="auth-input">
-                            </div>
-                            <div class="auth-form-group">
-                                <label for="regEmergency">Emergency Contact (Optional)</label>
-                                <input type="text" id="regEmergency" class="auth-input" placeholder="e.g., Bob Smith (Son) 555-0199">
-                            </div>
-                        </div>
-
-                        <!-- Doctor-specific fields -->
-                        <div id="doctorExtraFields" class="hidden">
-                            <div class="auth-form-group">
-                                <label for="regLicense">Medical License Number</label>
-                                <input type="text" id="regLicense" class="auth-input" placeholder="e.g., MED-12345678">
-                            </div>
-                            <div class="auth-form-group">
-                                <label for="regSpecialization">Clinical Specialization</label>
-                                <input type="text" id="regSpecialization" class="auth-input" value="Neurology / Cognitive Assessment">
-                            </div>
-                            <div class="auth-form-group">
-                                <label for="regHospital">Hospital / Clinic Affiliation</label>
-                                <input type="text" id="regHospital" class="auth-input" placeholder="e.g., University Memory Care Center">
-                            </div>
-                        </div>
-
-                        <button type="submit" class="btn-auth-submit" id="submitRegisterBtn">Create Account &amp; Sign In</button>
+                        <input type="hidden" id="regUsername">
+                        <input type="hidden" id="regEmail">
+                        <input type="hidden" id="regPassword">
+                        <input type="hidden" id="regFullName">
+                        <div id="patientExtraFields" class="hidden"><input type="hidden" id="regDob"><input type="hidden" id="regEmergency"></div>
+                        <div id="doctorExtraFields" class="hidden"><input type="hidden" id="regLicense"><input type="hidden" id="regSpecialization"><input type="hidden" id="regHospital"></div>
                     </form>
                 </div>
             </div>

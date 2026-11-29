@@ -87,11 +87,24 @@ def init_db():
                 contact_phone TEXT DEFAULT '',
                 emergency_contact TEXT DEFAULT '',
                 medical_notes TEXT DEFAULT '',
+                preferred_language TEXT DEFAULT 'English',
+                consent_to_processing INTEGER DEFAULT 1,
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL,
                 FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
             )
         """)
+
+        # Safe migration for patient_profiles
+        cursor.execute("PRAGMA table_info(patient_profiles)")
+        p_cols = {row["name"] for row in cursor.fetchall()}
+        p_migrations = {
+            "preferred_language": "TEXT DEFAULT 'English'",
+            "consent_to_processing": "INTEGER DEFAULT 1"
+        }
+        for cname, cdef in p_migrations.items():
+            if cname not in p_cols:
+                cursor.execute(f"ALTER TABLE patient_profiles ADD COLUMN {cname} {cdef}")
 
         # Doctor profiles
         cursor.execute("""
@@ -102,12 +115,25 @@ def init_db():
                 license_number TEXT NOT NULL,
                 specialization TEXT DEFAULT 'Neurology / Cognitive Assessment',
                 hospital_clinic TEXT DEFAULT '',
+                contact_phone TEXT DEFAULT '',
+                years_of_experience INTEGER DEFAULT 0,
                 is_verified INTEGER DEFAULT 0,
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL,
                 FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
             )
         """)
+
+        # Safe migration for doctor_profiles
+        cursor.execute("PRAGMA table_info(doctor_profiles)")
+        d_cols = {row["name"] for row in cursor.fetchall()}
+        d_migrations = {
+            "contact_phone": "TEXT DEFAULT ''",
+            "years_of_experience": "INTEGER DEFAULT 0"
+        }
+        for cname, cdef in d_migrations.items():
+            if cname not in d_cols:
+                cursor.execute(f"ALTER TABLE doctor_profiles ADD COLUMN {cname} {cdef}")
 
         # Patient-Controlled Doctor Access Grants & Revocations
         cursor.execute("""
@@ -120,6 +146,38 @@ def init_db():
                 revoked_at TEXT DEFAULT NULL,
                 notes TEXT DEFAULT '',
                 UNIQUE(patient_id, doctor_id)
+            )
+        """)
+
+        # Patient Medical Documents Table
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS patient_documents (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                patient_id TEXT NOT NULL,
+                filename TEXT NOT NULL,
+                original_name TEXT NOT NULL,
+                document_type TEXT NOT NULL DEFAULT 'Medical Document',
+                description TEXT DEFAULT '',
+                file_size INTEGER NOT NULL,
+                mime_type TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                FOREIGN KEY (patient_id) REFERENCES patient_profiles(patient_id) ON DELETE CASCADE
+            )
+        """)
+
+        # Doctor Clinical Reviews Table
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS doctor_reviews (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                analysis_id INTEGER NOT NULL,
+                patient_id TEXT NOT NULL,
+                doctor_id TEXT NOT NULL,
+                doctor_name TEXT NOT NULL,
+                clinical_notes TEXT NOT NULL,
+                recommendations TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                FOREIGN KEY (analysis_id) REFERENCES analyses(id) ON DELETE CASCADE
             )
         """)
         # Default settings if not already set
@@ -351,7 +409,9 @@ def create_patient_profile(
     gender: str = "",
     contact_phone: str = "",
     emergency_contact: str = "",
-    medical_notes: str = ""
+    medical_notes: str = "",
+    preferred_language: str = "English",
+    consent_to_processing: int = 1
 ) -> str:
     init_db()
     now_str = datetime.now().isoformat()
@@ -361,11 +421,13 @@ def create_patient_profile(
         cursor.execute("""
             INSERT INTO patient_profiles (
                 patient_id, user_id, full_name, dob, gender,
-                contact_phone, emergency_contact, medical_notes, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                contact_phone, emergency_contact, medical_notes,
+                preferred_language, consent_to_processing, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """, (
             patient_id, user_id, full_name.strip(), dob, gender,
-            contact_phone, emergency_contact, medical_notes, now_str, now_str
+            contact_phone, emergency_contact, medical_notes,
+            preferred_language, int(consent_to_processing), now_str, now_str
         ))
         conn.commit()
         return patient_id
@@ -392,7 +454,10 @@ def get_patient_profile_by_patient_id(patient_id: str) -> Optional[Dict[str, Any
 def update_patient_profile(patient_id: str, data: Dict[str, Any]) -> bool:
     init_db()
     now_str = datetime.now().isoformat()
-    fields = ["full_name", "dob", "gender", "contact_phone", "emergency_contact", "medical_notes"]
+    fields = [
+        "full_name", "dob", "gender", "contact_phone", "emergency_contact",
+        "medical_notes", "preferred_language", "consent_to_processing"
+    ]
     updates = []
     params = []
     for f in fields:
@@ -417,7 +482,9 @@ def create_doctor_profile(
     full_name: str,
     license_number: str,
     specialization: str = "Neurology / Cognitive Assessment",
-    hospital_clinic: str = ""
+    hospital_clinic: str = "",
+    contact_phone: str = "",
+    years_of_experience: int = 0
 ) -> str:
     init_db()
     now_str = datetime.now().isoformat()
@@ -427,11 +494,13 @@ def create_doctor_profile(
         cursor.execute("""
             INSERT INTO doctor_profiles (
                 doctor_id, user_id, full_name, license_number, specialization,
-                hospital_clinic, is_verified, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)
+                hospital_clinic, contact_phone, years_of_experience,
+                is_verified, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
         """, (
             doctor_id, user_id, full_name.strip(), license_number.strip(),
-            specialization.strip(), hospital_clinic.strip(), now_str, now_str
+            specialization.strip(), hospital_clinic.strip(), contact_phone.strip(),
+            int(years_of_experience), now_str, now_str
         ))
         conn.commit()
         return doctor_id
@@ -618,4 +687,151 @@ def get_sessions_by_ids(analysis_ids: List[int], patient_id: str) -> List[Dict[s
             d["session_metadata"] = json.loads(d.pop("session_metadata_json") or "{}")
             result.append(d)
         return result
+
+
+# ---------------------------------------------------------------------------
+# Patient Medical Documents Functions
+# ---------------------------------------------------------------------------
+
+def save_patient_document(
+    patient_id: str,
+    filename: str,
+    original_name: str,
+    document_type: str,
+    description: str,
+    file_size: int,
+    mime_type: str
+) -> int:
+    init_db()
+    now_str = datetime.now().isoformat()
+    with get_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute("""
+            INSERT INTO patient_documents (
+                patient_id, filename, original_name, document_type,
+                description, file_size, mime_type, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        """, (
+            patient_id, filename, original_name, document_type,
+            description, file_size, mime_type, now_str
+        ))
+        conn.commit()
+        return cursor.lastrowid
+
+
+def get_patient_documents(patient_id: str) -> List[Dict[str, Any]]:
+    init_db()
+    with get_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            "SELECT * FROM patient_documents WHERE patient_id = ? ORDER BY id DESC",
+            (patient_id,)
+        )
+        return [dict(r) for r in cursor.fetchall()]
+
+
+def get_patient_document_by_id(doc_id: int) -> Optional[Dict[str, Any]]:
+    init_db()
+    with get_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute("SELECT * FROM patient_documents WHERE id = ?", (doc_id,))
+        row = cursor.fetchone()
+        return dict(row) if row else None
+
+
+def delete_patient_document(doc_id: int, patient_id: str) -> bool:
+    init_db()
+    with get_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute("DELETE FROM patient_documents WHERE id = ? AND patient_id = ?", (doc_id, patient_id))
+        conn.commit()
+        return cursor.rowcount > 0
+
+
+# ---------------------------------------------------------------------------
+# Doctor Clinical Reviews Functions
+# ---------------------------------------------------------------------------
+
+def save_doctor_review(
+    analysis_id: int,
+    patient_id: str,
+    doctor_id: str,
+    doctor_name: str,
+    clinical_notes: str,
+    recommendations: str
+) -> int:
+    init_db()
+    now_str = datetime.now().isoformat()
+    with get_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            "SELECT id FROM doctor_reviews WHERE analysis_id = ? AND doctor_id = ?",
+            (analysis_id, doctor_id)
+        )
+        existing = cursor.fetchone()
+        if existing:
+            cursor.execute("""
+                UPDATE doctor_reviews
+                SET clinical_notes = ?, recommendations = ?, updated_at = ?
+                WHERE id = ?
+            """, (clinical_notes, recommendations, now_str, existing["id"]))
+            conn.commit()
+            return existing["id"]
+        else:
+            cursor.execute("""
+                INSERT INTO doctor_reviews (
+                    analysis_id, patient_id, doctor_id, doctor_name,
+                    clinical_notes, recommendations, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """, (
+                analysis_id, patient_id, doctor_id, doctor_name,
+                clinical_notes, recommendations, now_str, now_str
+            ))
+            conn.commit()
+            return cursor.lastrowid
+
+
+def get_doctor_reviews_by_analysis(analysis_id: int) -> List[Dict[str, Any]]:
+    init_db()
+    with get_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            "SELECT * FROM doctor_reviews WHERE analysis_id = ? ORDER BY id DESC",
+            (analysis_id,)
+        )
+        return [dict(r) for r in cursor.fetchall()]
+
+
+def get_doctor_reviews_by_patient(patient_id: str) -> List[Dict[str, Any]]:
+    init_db()
+    with get_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute("""
+            SELECT dr.*, a.prediction, a.created_at as analysis_date
+            FROM doctor_reviews dr
+            JOIN analyses a ON dr.analysis_id = a.id
+            WHERE dr.patient_id = ?
+            ORDER BY dr.id DESC
+        """, (patient_id,))
+        return [dict(r) for r in cursor.fetchall()]
+
+
+def get_doctor_reviews_by_doctor(doctor_id: str) -> List[Dict[str, Any]]:
+    init_db()
+    with get_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute("""
+            SELECT dr.*, p.full_name as patient_name, a.prediction, a.created_at as analysis_date
+            FROM doctor_reviews dr
+            LEFT JOIN patient_profiles p ON dr.patient_id = p.patient_id
+            JOIN analyses a ON dr.analysis_id = a.id
+            WHERE dr.doctor_id = ?
+            ORDER BY dr.id DESC
+        """, (doctor_id,))
+        return [dict(r) for r in cursor.fetchall()]
+
+
+
+
+
 

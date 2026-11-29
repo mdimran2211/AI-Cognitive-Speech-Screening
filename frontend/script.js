@@ -40,6 +40,38 @@ function getAuthHeaders() {
     return headers;
 }
 
+// Safe Response Parser: prevents "Unexpected end of JSON input" on empty/HTML/network error responses
+async function parseJsonResponse(resp, defaultErrorMsg = "Server request failed.") {
+    let data = null;
+    let rawText = "";
+    try {
+        rawText = await resp.text();
+        if (rawText && rawText.trim()) {
+            data = JSON.parse(rawText);
+        }
+    } catch {
+        data = null;
+    }
+
+    if (!resp.ok) {
+        let errorDetail = data?.detail || data?.message || data?.error;
+        if (typeof errorDetail === "object" && errorDetail !== null) {
+            errorDetail = JSON.stringify(errorDetail);
+        }
+        if (!errorDetail && rawText && rawText.trim() && rawText.length < 300) {
+            errorDetail = rawText.trim();
+        }
+        const statusText = resp.status ? ` (HTTP ${resp.status}${resp.statusText ? ` - ${resp.statusText}` : ""})` : "";
+        throw new Error(errorDetail || `${defaultErrorMsg}${statusText}`);
+    }
+
+    if (!data) {
+        throw new Error(`Empty or invalid response from server (HTTP ${resp.status || "OK"}). Please try again.`);
+    }
+
+    return data;
+}
+
 // DOM Elements
 const audioFile = document.getElementById("audioFile");
 const dropZone = document.getElementById("dropZone");
@@ -405,18 +437,13 @@ async function runFastQualityCheck(file) {
 
     try {
         const resp = await fetch(`${API_BASE}/quality-check`, { method: "POST", body: formData });
-        if (resp.ok) {
-            const q = await resp.json();
-            badgeTag.textContent = q.status;
-            badgeTag.className = `badge-tag ${q.status.toLowerCase().replace(/[^a-z]/g, "")}`;
-            badgeSnr.textContent = `SNR: ${q.snr_db} dB`;
-            qualityMessage.textContent = q.message;
-            qualitySuggestions.innerHTML = q.suggestions.map(s => `<span>&bull; ${s}</span>`).join(" ");
-            fileMeta.textContent = `${formatFileSize(file.size)} · Ready to check (${q.duration_seconds}s)`;
-        } else {
-            qualityBadge.classList.add("hidden");
-            fileMeta.textContent = `${formatFileSize(file.size)} · Ready to check`;
-        }
+        const q = await parseJsonResponse(resp, "Quality check failed.");
+        badgeTag.textContent = q.status;
+        badgeTag.className = `badge-tag ${q.status.toLowerCase().replace(/[^a-z]/g, "")}`;
+        badgeSnr.textContent = `SNR: ${q.snr_db} dB`;
+        qualityMessage.textContent = q.message;
+        qualitySuggestions.innerHTML = q.suggestions.map(s => `<span>&bull; ${s}</span>`).join(" ");
+        fileMeta.textContent = `${formatFileSize(file.size)} · Ready to check (${q.duration_seconds}s)`;
     } catch {
         qualityBadge.classList.add("hidden");
         fileMeta.textContent = `${formatFileSize(file.size)} · Ready to check`;
@@ -494,15 +521,11 @@ async function runAnalysis() {
             body: formData
         });
 
-        const data = await resp.json();
-        if (!resp.ok) {
-            throw new Error(data.detail || "Audio analysis failed.");
-        }
-
+        const data = await parseJsonResponse(resp, "Audio analysis failed.");
         renderResults(data);
     } catch (err) {
         resetResultsView();
-        if (err instanceof TypeError) {
+        if (err instanceof TypeError && err.message?.toLowerCase().includes("fetch")) {
             showError(`Could not connect to the analysis server (${API_BASE}). Please ensure FastAPI is running on port 8000.`);
         } else {
             showError(err.message || "An error occurred while checking the recording.");
@@ -818,7 +841,7 @@ triggerTranscribeBtn?.addEventListener("click", async () => {
 
     try {
         const resp = await fetch(`${API_BASE}/transcribe`, { method: "POST", body: fd });
-        const data = await resp.json();
+        const data = await parseJsonResponse(resp, "Transcription failed.");
         if (data.transcript) {
             sttTranscriptText.textContent = data.transcript;
             const conf = Math.round((data.confidence_score || 0) * 100);
@@ -1014,7 +1037,7 @@ runBatchBtn?.addEventListener("click", async () => {
 
     try {
         const resp = await fetch(`${API_BASE}/batch-analyze`, { method: "POST", body: fd });
-        const data = await resp.json();
+        const data = await parseJsonResponse(resp, "Batch analysis failed.");
         lastBatchData = data;
 
         batchTotalCount.textContent = data.total_files;
@@ -1069,7 +1092,7 @@ async function loadHistory() {
 
     try {
         const resp = await fetch(`${API_BASE}/history?search=${encodeURIComponent(search)}&sort=${sort}`);
-        const data = await resp.json();
+        const data = await parseJsonResponse(resp, "Could not load history records.");
         historyCache = data.analyses || [];
 
         if (!historyCache.length) {
@@ -1140,7 +1163,7 @@ clearAllHistoryBtn?.addEventListener("click", async () => {
 async function populateCompareSelectors() {
     try {
         const resp = await fetch(`${API_BASE}/history`);
-        const data = await resp.json();
+        const data = await parseJsonResponse(resp, "Could not load history for comparison.");
         const items = data.analyses || [];
 
         const optionsHtml = items.map(item => {
@@ -1164,8 +1187,8 @@ runCompareBtn?.addEventListener("click", async () => {
 
     try {
         const [respA, respB] = await Promise.all([
-            fetch(`${API_BASE}/history/${idA}`).then(r => r.json()),
-            fetch(`${API_BASE}/history/${idB}`).then(r => r.json())
+            fetch(`${API_BASE}/history/${idA}`).then(r => parseJsonResponse(r, "Failed to load Recording A")),
+            fetch(`${API_BASE}/history/${idB}`).then(r => parseJsonResponse(r, "Failed to load Recording B"))
         ]);
 
         compareBodyA.innerHTML = renderCompareCard(respA);
@@ -1736,12 +1759,7 @@ async function verifyReportFile(analysisId, file = null) {
             });
         }
 
-        if (!resp.ok) {
-            const err = await resp.json().catch(() => ({}));
-            throw new Error(err.detail || `Verification request failed (HTTP ${resp.status})`);
-        }
-
-        const data = await resp.json();
+        const data = await parseJsonResponse(resp, "Verification request failed.");
         const isAuth = data.is_authentic;
         const bg = isAuth ? "rgba(16,185,129,0.12)" : "rgba(239,68,68,0.15)";
         const border = isAuth ? "rgba(16,185,129,0.4)" : "rgba(239,68,68,0.4)";
@@ -1759,9 +1777,9 @@ async function verifyReportFile(analysisId, file = null) {
                         <div><strong>Analysis ID:</strong> #${data.analysis_id}</div>
                         <div><strong>Calculated SHA-256:</strong> <code>${data.calculated_hash}</code></div>
                         <div><strong>Recorded Ledger Hash:</strong> <code>${data.recorded_hash || 'No prior record'}</code></div>
-                        ${data.block_index !== undefined ? `<div><strong>Ledger Block #:</strong> Block #${data.block_index} &bull; <strong>Fabric Tx ID:</strong> <code>${data.fabric_tx_id || 'N/A'}</code></div>` : ''}
+                        ${data.block_index !== undefined ? `<div><strong>Audit Log #:</strong> Entry #${data.block_index} &bull; <strong>Audit Reference ID:</strong> <code>${data.fabric_tx_id || 'N/A'}</code></div>` : ''}
                         ${data.recorded_at ? `<div><strong>Registered At:</strong> ${data.recorded_at.replace('T', ' ')}</div>` : ''}
-                        <div><strong>Cryptographic Hash Chain:</strong> ${data.ledger_chain_intact ? '<span style="color:#34d399;">VERIFIED INTACT</span>' : '<span style="color:#f87171;">BROKEN</span>'}</div>
+                        <div><strong>Audit Chain Integrity:</strong> ${data.ledger_chain_intact ? '<span style="color:#34d399;">VERIFIED INTACT</span>' : '<span style="color:#f87171;">ALTERED OR BROKEN</span>'}</div>
                     </div>
                 </div>
             </div>
@@ -1810,7 +1828,7 @@ async function loadPatientAuditTrail() {
         const trail = data.trail || [];
 
         if (!trail.length) {
-            tbody.innerHTML = `<tr><td colspan="6" class="text-center">No cryptographic ledger events recorded for this account yet.</td></tr>`;
+            tbody.innerHTML = `<tr><td colspan="6" class="text-center" style="padding: 20px; color: #94a3b8;">No record access or security audit events recorded for this account yet.</td></tr>`;
             return;
         }
 
@@ -1849,7 +1867,7 @@ async function loadDoctorAuditTrail() {
         const trail = data.trail || [];
 
         if (!trail.length) {
-            tbody.innerHTML = `<tr><td colspan="6" class="text-center">No clinician audit events recorded yet.</td></tr>`;
+            tbody.innerHTML = `<tr><td colspan="6" class="text-center" style="padding: 20px; color: #94a3b8;">No clinician audit events recorded yet.</td></tr>`;
             return;
         }
 
@@ -1934,7 +1952,7 @@ function featureLabel(raw) {
 async function loadModelEval() {
     try {
         const resp = await fetch(`${API_BASE}/model-evaluation`);
-        const evalData = await resp.json();
+        const evalData = await parseJsonResponse(resp, "Failed to load model evaluation data.");
 
         // Primary metric cards
         document.getElementById("evalBalancedAcc").textContent = `${(evalData.balanced_accuracy * 100).toFixed(1)}%`;
@@ -1985,7 +2003,7 @@ async function loadModelEval() {
 
         // Feature importance
         const respFi = await fetch(`${API_BASE}/model-insights`);
-        const fiData = await respFi.json();
+        const fiData = await parseJsonResponse(respFi, "Failed to load feature importance.");
         const fiList = document.getElementById("featureImportanceList");
         if (fiList && fiData.top_features && fiData.top_features.length) {
             // Scale bars relative to top feature
@@ -2012,7 +2030,7 @@ async function loadModelEval() {
 async function loadDatasetInfo() {
     try {
         const resp = await fetch(`${API_BASE}/dataset-info`);
-        const d = await resp.json();
+        const d = await parseJsonResponse(resp, "Failed to load dataset information.");
         document.getElementById("datasetTotalFiles").textContent = d.total_recordings;
         document.getElementById("datasetControlFiles").textContent = d.control_group_count;
         document.getElementById("datasetAdFiles").textContent = d.cognitive_change_count;
@@ -2133,15 +2151,15 @@ const logoutBtn = document.getElementById("logoutBtn");
 const authModal = document.getElementById("authModal");
 const closeAuthModalBtn = document.getElementById("closeAuthModalBtn");
 const authTabLoginBtn = document.getElementById("authTabLoginBtn");
+const authTabPatientRegisterBtn = document.getElementById("authTabPatientRegisterBtn");
+const authTabDoctorRegisterBtn = document.getElementById("authTabDoctorRegisterBtn");
 const authTabRegisterBtn = document.getElementById("authTabRegisterBtn");
+
 const loginForm = document.getElementById("loginForm");
+const patientRegisterForm = document.getElementById("patientRegisterForm");
+const doctorRegisterForm = document.getElementById("doctorRegisterForm");
 const registerForm = document.getElementById("registerForm");
 const authMsgBanner = document.getElementById("authMsgBanner");
-const roleOptionPatient = document.getElementById("roleOptionPatient");
-const roleOptionDoctor = document.getElementById("roleOptionDoctor");
-const patientExtraFields = document.getElementById("patientExtraFields");
-const doctorExtraFields = document.getElementById("doctorExtraFields");
-let selectedRegisterRole = "patient";
 
 function showAuthMessage(msg, isError = true) {
     if (!authMsgBanner) return;
@@ -2156,6 +2174,95 @@ function clearAuthMessage() {
     authMsgBanner.className = "auth-msg-banner hidden";
 }
 
+function updateNavForRole(role) {
+    // Dynamic navigation adjustment based on user role
+    const tabNavHome = document.getElementById("tabNavHome");
+    const tabNavRecord = document.getElementById("tabNavRecord");
+    const tabNavBatch = document.getElementById("tabNavBatch");
+    const tabNavHistory = document.getElementById("tabNavHistory");
+    const tabNavCompare = document.getElementById("tabNavCompare");
+    const tabNavPatient = document.getElementById("tabNavPatient");
+    const tabNavDoctor = document.getElementById("tabNavDoctor");
+    const tabNavEval = document.getElementById("tabNavEval");
+    const tabNavDataset = document.getElementById("tabNavDataset");
+    const tabNavSettings = document.getElementById("tabNavSettings");
+    const tabNavSystem = document.getElementById("tabNavSystem");
+    const tabNavHelp = document.getElementById("tabNavHelp");
+
+    const navLabelMain = document.getElementById("navLabelMain");
+    const navLabelClinical = document.getElementById("navLabelClinical");
+    const navLabelTools = document.getElementById("navLabelTools");
+
+    if (role === "patient") {
+        if (navLabelMain) navLabelMain.style.display = "";
+        if (navLabelClinical) navLabelClinical.style.display = "";
+        if (navLabelTools) navLabelTools.style.display = "";
+
+        if (tabNavHome) tabNavHome.style.display = "";
+        if (tabNavRecord) tabNavRecord.style.display = "";
+        if (tabNavBatch) tabNavBatch.style.display = "none";
+        if (tabNavHistory) tabNavHistory.style.display = "";
+        if (tabNavCompare) tabNavCompare.style.display = "";
+        if (tabNavPatient) {
+            tabNavPatient.style.display = "";
+            tabNavPatient.innerHTML = '<span class="nav-icon" aria-hidden="true">👤</span> My Profile & Records';
+        }
+        if (tabNavDoctor) tabNavDoctor.style.display = "none";
+        if (tabNavEval) tabNavEval.style.display = "none";
+        if (tabNavDataset) tabNavDataset.style.display = "none";
+        if (tabNavSystem) tabNavSystem.style.display = "none";
+        if (tabNavSettings) tabNavSettings.style.display = "";
+        if (tabNavHelp) tabNavHelp.style.display = "";
+    } else if (role === "doctor") {
+        if (navLabelMain) navLabelMain.style.display = "none";
+        if (navLabelClinical) navLabelClinical.style.display = "";
+        if (navLabelTools) navLabelTools.style.display = "";
+
+        if (tabNavHome) tabNavHome.style.display = "none";
+        if (tabNavRecord) tabNavRecord.style.display = "none";
+        if (tabNavBatch) tabNavBatch.style.display = "none";
+        if (tabNavHistory) tabNavHistory.style.display = "none";
+        if (tabNavCompare) {
+            tabNavCompare.style.display = "";
+            tabNavCompare.innerHTML = '<span class="nav-icon" aria-hidden="true">⚖️</span> Compare Patient Screenings';
+        }
+        if (tabNavPatient) tabNavPatient.style.display = "none";
+        if (tabNavDoctor) {
+            tabNavDoctor.style.display = "";
+            tabNavDoctor.innerHTML = '<span class="nav-icon" aria-hidden="true">🩺</span> My Patients & Reviews';
+        }
+        if (tabNavEval) tabNavEval.style.display = "";
+        if (tabNavDataset) tabNavDataset.style.display = "none";
+        if (tabNavSystem) tabNavSystem.style.display = "none";
+        if (tabNavSettings) tabNavSettings.style.display = "";
+        if (tabNavHelp) tabNavHelp.style.display = "";
+    } else {
+        // Guest mode - show standard screening links
+        if (navLabelMain) navLabelMain.style.display = "";
+        if (navLabelClinical) navLabelClinical.style.display = "";
+        if (navLabelTools) navLabelTools.style.display = "";
+
+        if (tabNavHome) tabNavHome.style.display = "";
+        if (tabNavRecord) tabNavRecord.style.display = "";
+        if (tabNavBatch) tabNavBatch.style.display = "";
+        if (tabNavHistory) tabNavHistory.style.display = "";
+        if (tabNavCompare) tabNavCompare.style.display = "";
+        if (tabNavPatient) {
+            tabNavPatient.style.display = "";
+            tabNavPatient.innerHTML = '<span class="nav-icon" aria-hidden="true">👤</span> Patient Portal';
+        }
+        if (tabNavDoctor) {
+            tabNavDoctor.style.display = "";
+            tabNavDoctor.innerHTML = '<span class="nav-icon" aria-hidden="true">🩺</span> Doctor Dashboard';
+        }
+        if (tabNavEval) tabNavEval.style.display = "";
+        if (tabNavDataset) tabNavDataset.style.display = "";
+        if (tabNavSystem) tabNavSystem.style.display = "";
+        if (tabNavSettings) tabNavSettings.style.display = "";
+        if (tabNavHelp) tabNavHelp.style.display = "";
+    }
+}
+
 function updateAuthUI() {
     if (authToken && authUser) {
         const prefix = authUser.role === "doctor" ? "Dr. " : "";
@@ -2166,10 +2273,12 @@ function updateAuthUI() {
         }
         if (openAuthModalBtn) openAuthModalBtn.classList.add("hidden");
         if (logoutBtn) logoutBtn.classList.remove("hidden");
+        updateNavForRole(authUser.role);
     } else {
         if (userStatusText) userStatusText.textContent = "Guest Mode";
         if (openAuthModalBtn) openAuthModalBtn.classList.remove("hidden");
         if (logoutBtn) logoutBtn.classList.add("hidden");
+        updateNavForRole("guest");
     }
 }
 
@@ -2190,36 +2299,38 @@ authModal?.addEventListener("click", (e) => {
 
 authTabLoginBtn?.addEventListener("click", () => {
     authTabLoginBtn.classList.add("active");
-    authTabRegisterBtn.classList.remove("active");
+    authTabPatientRegisterBtn?.classList.remove("active");
+    authTabDoctorRegisterBtn?.classList.remove("active");
     loginForm?.classList.remove("hidden");
+    patientRegisterForm?.classList.add("hidden");
+    doctorRegisterForm?.classList.add("hidden");
     registerForm?.classList.add("hidden");
     clearAuthMessage();
 });
 
-authTabRegisterBtn?.addEventListener("click", () => {
-    authTabRegisterBtn.classList.add("active");
-    authTabLoginBtn.classList.remove("active");
-    registerForm?.classList.remove("hidden");
+authTabPatientRegisterBtn?.addEventListener("click", () => {
+    authTabPatientRegisterBtn.classList.add("active");
+    authTabLoginBtn?.classList.remove("active");
+    authTabDoctorRegisterBtn?.classList.remove("active");
+    patientRegisterForm?.classList.remove("hidden");
     loginForm?.classList.add("hidden");
+    doctorRegisterForm?.classList.add("hidden");
+    registerForm?.classList.add("hidden");
     clearAuthMessage();
 });
 
-roleOptionPatient?.addEventListener("click", () => {
-    selectedRegisterRole = "patient";
-    roleOptionPatient.classList.add("active");
-    roleOptionDoctor.classList.remove("active");
-    patientExtraFields?.classList.remove("hidden");
-    doctorExtraFields?.classList.add("hidden");
+authTabDoctorRegisterBtn?.addEventListener("click", () => {
+    authTabDoctorRegisterBtn.classList.add("active");
+    authTabLoginBtn?.classList.remove("active");
+    authTabPatientRegisterBtn?.classList.remove("active");
+    doctorRegisterForm?.classList.remove("hidden");
+    loginForm?.classList.add("hidden");
+    patientRegisterForm?.classList.add("hidden");
+    registerForm?.classList.add("hidden");
+    clearAuthMessage();
 });
 
-roleOptionDoctor?.addEventListener("click", () => {
-    selectedRegisterRole = "doctor";
-    roleOptionDoctor.classList.add("active");
-    roleOptionPatient.classList.remove("active");
-    doctorExtraFields?.classList.remove("hidden");
-    patientExtraFields?.classList.add("hidden");
-});
-
+// Sign In submission
 loginForm?.addEventListener("submit", async (e) => {
     e.preventDefault();
     clearAuthMessage();
@@ -2232,10 +2343,7 @@ loginForm?.addEventListener("submit", async (e) => {
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ username, password })
         });
-        const data = await resp.json();
-        if (!resp.ok) {
-            throw new Error(data.detail || "Login failed.");
-        }
+        const data = await parseJsonResponse(resp, "Sign in failed. Please check your credentials.");
 
         authToken = data.access_token;
         authUser = data.user;
@@ -2243,56 +2351,61 @@ loginForm?.addEventListener("submit", async (e) => {
         localStorage.setItem("voicecheck_user", JSON.stringify(authUser));
 
         updateAuthUI();
-        showAuthMessage(`Signed in successfully as ${authUser.username}!`, false);
+        showAuthMessage(`Signed in successfully as ${authUser.profile?.full_name || authUser.username}!`, false);
         setTimeout(() => {
             authModal?.classList.add("hidden");
             if (authUser.role === "patient") {
                 switchTab("patient");
             } else if (authUser.role === "doctor") {
                 switchTab("doctor");
+            } else {
+                switchTab("home");
             }
-        }, 1000);
+        }, 800);
     } catch (err) {
         showAuthMessage(err.message || "Failed to sign in.");
     }
 });
 
-registerForm?.addEventListener("submit", async (e) => {
+// Patient Registration submission
+patientRegisterForm?.addEventListener("submit", async (e) => {
     e.preventDefault();
     clearAuthMessage();
 
-    const username = document.getElementById("regUsername")?.value;
-    const email = document.getElementById("regEmail")?.value;
-    const password = document.getElementById("regPassword")?.value;
-    const fullName = document.getElementById("regFullName")?.value;
+    const fullName = document.getElementById("patientRegFullName")?.value;
+    const email = document.getElementById("patientRegEmail")?.value;
+    const password = document.getElementById("patientRegPassword")?.value;
+    const confirmPassword = document.getElementById("patientRegConfirmPassword")?.value;
+    const dob = document.getElementById("patientRegDob")?.value;
+    const phone = document.getElementById("patientRegPhone")?.value;
+    const language = document.getElementById("patientRegLanguage")?.value;
+    const consent = document.getElementById("patientRegConsent")?.checked;
 
-    const payload = {
-        username,
-        email,
-        password,
-        role: selectedRegisterRole,
-        full_name: fullName
-    };
-
-    if (selectedRegisterRole === "patient") {
-        payload.dob = document.getElementById("regDob")?.value || "";
-        payload.emergency_contact = document.getElementById("regEmergency")?.value || "";
-    } else {
-        payload.license_number = document.getElementById("regLicense")?.value || "";
-        payload.specialization = document.getElementById("regSpecialization")?.value || "";
-        payload.hospital_clinic = document.getElementById("regHospital")?.value || "";
+    if (password !== confirmPassword) {
+        showAuthMessage("Passwords do not match. Please re-enter.");
+        return;
+    }
+    if (!consent) {
+        showAuthMessage("Consent to voice data recording and processing is required.");
+        return;
     }
 
     try {
-        const resp = await fetch(`${API_BASE}/auth/register`, {
+        const resp = await fetch(`${API_BASE}/auth/register/patient`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(payload)
+            body: JSON.stringify({
+                full_name: fullName,
+                email,
+                password,
+                confirm_password: confirmPassword,
+                dob,
+                contact_phone: phone || "",
+                preferred_language: language || "English",
+                consent_to_processing: true
+            })
         });
-        const data = await resp.json();
-        if (!resp.ok) {
-            throw new Error(data.detail || "Registration failed.");
-        }
+        const data = await parseJsonResponse(resp, "Patient registration failed.");
 
         authToken = data.access_token;
         authUser = data.user;
@@ -2300,17 +2413,67 @@ registerForm?.addEventListener("submit", async (e) => {
         localStorage.setItem("voicecheck_user", JSON.stringify(authUser));
 
         updateAuthUI();
-        showAuthMessage(`Account created successfully! Welcome, ${fullName}.`, false);
+        showAuthMessage(data.message || `Welcome to VoiceCheck, ${fullName}!`, false);
         setTimeout(() => {
             authModal?.classList.add("hidden");
-            if (authUser.role === "patient") {
-                switchTab("patient");
-            } else if (authUser.role === "doctor") {
-                switchTab("doctor");
-            }
+            switchTab("patient");
+        }, 1000);
+    } catch (err) {
+        showAuthMessage(err.message || "Failed to create patient account.");
+    }
+});
+
+// Doctor Registration submission
+doctorRegisterForm?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    clearAuthMessage();
+
+    const fullName = document.getElementById("doctorRegFullName")?.value;
+    const email = document.getElementById("doctorRegEmail")?.value;
+    const password = document.getElementById("doctorRegPassword")?.value;
+    const confirmPassword = document.getElementById("doctorRegConfirmPassword")?.value;
+    const licenseNumber = document.getElementById("doctorRegLicense")?.value;
+    const specialization = document.getElementById("doctorRegSpecialization")?.value;
+    const hospital = document.getElementById("doctorRegHospital")?.value;
+    const experience = document.getElementById("doctorRegExperience")?.value;
+    const phone = document.getElementById("doctorRegPhone")?.value;
+
+    if (password !== confirmPassword) {
+        showAuthMessage("Passwords do not match. Please re-enter.");
+        return;
+    }
+
+    try {
+        const resp = await fetch(`${API_BASE}/auth/register/doctor`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+                full_name: fullName,
+                email,
+                password,
+                confirm_password: confirmPassword,
+                license_number: licenseNumber,
+                specialization,
+                hospital_clinic: hospital,
+                years_of_experience: experience ? parseInt(experience, 10) : 0,
+                contact_phone: phone || ""
+            })
+        });
+        const data = await parseJsonResponse(resp, "Doctor registration failed.");
+
+        authToken = data.access_token;
+        authUser = data.user;
+        localStorage.setItem("voicecheck_token", authToken);
+        localStorage.setItem("voicecheck_user", JSON.stringify(authUser));
+
+        updateAuthUI();
+        showAuthMessage(data.message || "Registration submitted for verification.", false);
+        setTimeout(() => {
+            authModal?.classList.add("hidden");
+            switchTab("doctor");
         }, 1200);
     } catch (err) {
-        showAuthMessage(err.message || "Failed to register.");
+        showAuthMessage(err.message || "Failed to register doctor account.");
     }
 });
 
@@ -2323,6 +2486,7 @@ logoutBtn?.addEventListener("click", () => {
     switchTab("home");
     alert("You have been signed out.");
 });
+
 
 // -------------------------------------------------------------
 // B. Patient Portal Implementation
@@ -2349,18 +2513,114 @@ async function loadPatientPortal() {
         if (profResp.ok) {
             const profData = await profResp.json();
             const p = profData.profile;
+            const patientGreeting = document.getElementById("patientGreeting");
+            if (patientGreeting) {
+                patientGreeting.innerHTML = `Welcome back, <span>${p.full_name || authUser.username}!</span>`;
+            }
             document.getElementById("patientDisplayName").textContent = p.full_name || authUser.username;
             document.getElementById("patientDisplayId").textContent = p.patient_id;
             document.getElementById("patientProfileDetails").innerHTML = `
-                <div><strong>DOB:</strong> ${p.dob || "Not specified"} &bull; <strong>Gender:</strong> ${p.gender || "Unspecified"} &bull; <strong>Emergency:</strong> ${p.emergency_contact || "None"}</div>
-                <div style="margin-top: 4px;"><strong>Clinical / Medical Notes:</strong> ${p.medical_notes || "None entered."}</div>
+                <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 8px;">
+                    <div><strong>Date of Birth:</strong> ${p.dob || "Not specified"}</div>
+                    <div><strong>Phone:</strong> ${p.contact_phone || "None specified"}</div>
+                    <div><strong>Language:</strong> ${p.preferred_language || "English"}</div>
+                    <div><strong>Account Status:</strong> <span style="color: #34d399;">Active</span></div>
+                </div>
             `;
+            // Populate edit inputs
+            const editPhone = document.getElementById("editPatientPhone");
+            const editLang = document.getElementById("editPatientLanguage");
+            if (editPhone) editPhone.value = p.contact_phone || "";
+            if (editLang) editLang.value = p.preferred_language || "English";
         }
     } catch (e) {
         console.warn("Could not load patient profile:", e);
     }
 
-    // 2. Fetch & display access grants
+    // Wire up Start Check button
+    document.getElementById("patientStartCheckBtn")?.addEventListener("click", () => {
+        switchTab("home");
+    });
+
+    // Wire up Edit Profile button
+    const editPanel = document.getElementById("patientEditProfilePanel");
+    document.getElementById("editPatientProfileBtn")?.addEventListener("click", () => {
+        editPanel?.classList.toggle("hidden");
+    });
+    document.getElementById("cancelPatientProfileBtn")?.addEventListener("click", () => {
+        editPanel?.classList.add("hidden");
+    });
+    document.getElementById("savePatientProfileBtn")?.addEventListener("click", async () => {
+        const phone = document.getElementById("editPatientPhone")?.value || "";
+        const lang = document.getElementById("editPatientLanguage")?.value || "English";
+        const msgSpan = document.getElementById("patientProfileSaveMsg");
+        try {
+            const resp = await fetch(`${API_BASE}/patient/profile`, {
+                method: "PUT",
+                headers: { "Content-Type": "application/json", ...getAuthHeaders() },
+                body: JSON.stringify({ contact_phone: phone, preferred_language: lang })
+            });
+            const data = await parseJsonResponse(resp, "Failed to update profile.");
+            if (msgSpan) {
+                msgSpan.style.color = "#4ade80";
+                msgSpan.textContent = "Profile updated successfully!";
+            }
+            setTimeout(() => {
+                editPanel?.classList.add("hidden");
+                loadPatientPortal();
+            }, 800);
+        } catch (err) {
+            if (msgSpan) {
+                msgSpan.style.color = "#f87171";
+                msgSpan.textContent = err.message || "Failed to update.";
+            }
+        }
+    });
+
+    // 2. Fetch & display personal screening history
+    try {
+        const histResp = await fetch(`${API_BASE}/history`, { headers: getAuthHeaders() });
+        const histBody = document.getElementById("patientHistoryTableBody");
+        if (histResp.ok && histBody) {
+            const data = await histResp.json();
+            const items = data.analyses || [];
+            if (!items.length) {
+                histBody.innerHTML = `<tr><td colspan="6" class="text-center" style="padding: 24px; color: #94a3b8;">
+                    No personal voice checks on record yet.<br>
+                    <button type="button" class="btn-action primary" style="margin-top: 10px;" onclick="switchTab('home')">Start Your First Voice Check</button>
+                </td></tr>`;
+            } else {
+                histBody.innerHTML = items.map(item => {
+                    const isTyp = (item.prediction === "CN");
+                    const dateStr = item.created_at ? item.created_at.replace("T", " ").substring(0, 16) : "—";
+                    const badgeCls = isTyp ? "badge-cn" : "badge-ad";
+                    const resTxt = isTyp ? "Typical Voice Pattern" : "Pattern Suggesting Cognitive Change - Follow-up Recommended";
+                    const clarity = item.quality_status || "Good";
+                    const details = `${item.device_type || "Standard"} &bull; ${item.environment || "Quiet"}`;
+
+                    return `<tr>
+                        <td>${dateStr}</td>
+                        <td><b>${item.passage_task || "General Speech"}</b></td>
+                        <td><small style="color: #94a3b8;">${details}</small></td>
+                        <td><span class="badge ${badgeCls}">${resTxt}</span></td>
+                        <td>Voice Clarity: <strong>${clarity}</strong></td>
+                        <td>
+                            <a href="${API_BASE}/history/${item.id}/report" target="_blank" class="btn-portal-small view">
+                                Download PDF
+                            </a>
+                        </td>
+                    </tr>`;
+                }).join("");
+            }
+        }
+    } catch (e) {
+        console.warn("Could not load patient history:", e);
+    }
+
+    // 3. Fetch & display medical documents
+    await loadPatientDocuments();
+
+    // 4. Fetch & display doctor access permissions
     try {
         const grantsResp = await fetch(`${API_BASE}/patient/access-grants`, { headers: getAuthHeaders() });
         const grantsBody = document.getElementById("patientGrantsTableBody");
@@ -2368,7 +2628,9 @@ async function loadPatientPortal() {
             const data = await grantsResp.json();
             const grants = data.grants || [];
             if (!grants.length) {
-                grantsBody.innerHTML = `<tr><td colspan="6" class="text-center">No doctor permissions granted yet. Choose a doctor below to share your screening reports.</td></tr>`;
+                grantsBody.innerHTML = `<tr><td colspan="6" class="text-center" style="padding: 20px; color: #94a3b8;">
+                    No doctor permissions granted yet. Choose a verified doctor below to share your voice screening records.
+                </td></tr>`;
             } else {
                 grantsBody.innerHTML = grants.map(g => {
                     const isGranted = (g.status === "granted");
@@ -2393,7 +2655,7 @@ async function loadPatientPortal() {
         console.warn("Could not load access grants:", e);
     }
 
-    // 3. Fetch verified doctors for dropdown
+    // 5. Fetch verified doctors for dropdown
     try {
         const docResp = await fetch(`${API_BASE}/patient/doctors`, { headers: getAuthHeaders() });
         const selectDoc = document.getElementById("selectDoctorToGrant");
@@ -2411,43 +2673,179 @@ async function loadPatientPortal() {
         console.warn("Could not load doctors list:", e);
     }
 
-    // 4. Fetch personal screening history
-    try {
-        const histResp = await fetch(`${API_BASE}/history`, { headers: getAuthHeaders() });
-        const histBody = document.getElementById("patientHistoryTableBody");
-        if (histResp.ok && histBody) {
-            const data = await histResp.json();
-            const items = data.analyses || [];
-            if (!items.length) {
-                histBody.innerHTML = `<tr><td colspan="6" class="text-center">No personal screenings on record yet. Complete a speech screening above to save results.</td></tr>`;
-            } else {
-                histBody.innerHTML = items.map(item => {
-                    const isTyp = (item.prediction === "CN");
-                    const dateStr = item.created_at ? item.created_at.replace("T", " ").substring(0, 16) : "—";
-                    const badgeCls = isTyp ? "badge-cn" : "badge-ad";
-                    const resTxt = isTyp ? "Typical Voice Pattern" : "Cognitive Changes Pattern";
+    // 6. Fetch doctor reviews on patient's screenings
+    await loadPatientDoctorReviews();
 
+    // 7. Fetch cryptographic audit trail
+    loadPatientAuditTrail();
+}
+
+async function loadPatientDocuments() {
+    const docsBody = document.getElementById("patientDocumentsTableBody");
+    if (!docsBody) return;
+    try {
+        const resp = await fetch(`${API_BASE}/patient/documents`, { headers: getAuthHeaders() });
+        if (resp.ok) {
+            const data = await resp.json();
+            const docs = data.documents || [];
+            if (!docs.length) {
+                docsBody.innerHTML = `<tr><td colspan="6" class="text-center" style="padding: 20px; color: #94a3b8;">
+                    No medical documents uploaded yet. Upload a previous report or brain scan summary above to share with your doctor.
+                </td></tr>`;
+            } else {
+                docsBody.innerHTML = docs.map(doc => {
+                    const sizeKb = (doc.file_size / 1024).toFixed(1);
+                    const dateStr = doc.created_at ? doc.created_at.replace("T", " ").substring(0, 16) : "—";
                     return `<tr>
+                        <td><strong>${doc.original_name}</strong></td>
+                        <td><span class="portal-badge" style="background: rgba(56,189,248,0.15); color: #38bdf8; padding: 2px 8px; border-radius: 4px; font-size: 0.78rem;">${doc.document_type || "Medical Record"}</span></td>
+                        <td>${sizeKb} KB</td>
                         <td>${dateStr}</td>
-                        <td><b>${item.passage_task || "General Speech"}</b></td>
-                        <td>${item.device_type || "Unspecified"} (${item.environment || "Unspecified"})</td>
-                        <td><span class="badge ${badgeCls}">${resTxt}</span></td>
-                        <td>${item.quality_status || "Good"}</td>
+                        <td>${doc.description || "—"}</td>
                         <td>
-                            <a href="${API_BASE}/history/${item.id}/report" target="_blank" class="btn-portal-small view">
-                                Download PDF
-                            </a>
+                            <button type="button" class="btn-portal-small view" onclick="downloadPatientDoc(${doc.id}, '${doc.original_name.replace(/'/g, "\\'")}')">
+                                Download Decrypted
+                            </button>
+                            <button type="button" class="btn-portal-small revoke" style="margin-left: 6px;" onclick="deletePatientDoc(${doc.id})">
+                                Delete
+                            </button>
                         </td>
                     </tr>`;
                 }).join("");
             }
         }
     } catch (e) {
-        console.warn("Could not load patient history:", e);
+        console.warn("Could not load patient documents:", e);
+    }
+}
+
+// Upload patient document
+document.getElementById("uploadPatientDocBtn")?.addEventListener("click", async () => {
+    const fileInput = document.getElementById("patientDocFile");
+    const docType = document.getElementById("patientDocType")?.value || "General Health Record";
+    const desc = document.getElementById("patientDocDesc")?.value || "";
+    const statusSpan = document.getElementById("patientDocUploadStatus");
+
+    if (!fileInput || !fileInput.files || !fileInput.files[0]) {
+        if (statusSpan) {
+            statusSpan.style.color = "#f87171";
+            statusSpan.textContent = "Please select a file to upload.";
+        }
+        return;
     }
 
-    // 5. Fetch cryptographic audit trail (Phase 4)
-    loadPatientAuditTrail();
+    const file = fileInput.files[0];
+    if (file.size > 15 * 1024 * 1024) {
+        if (statusSpan) {
+            statusSpan.style.color = "#f87171";
+            statusSpan.textContent = "File exceeds maximum size limit of 15 MB.";
+        }
+        return;
+    }
+
+    const formData = new FormData();
+    formData.append("file", file);
+    formData.append("document_type", docType);
+    formData.append("description", desc);
+
+    if (statusSpan) {
+        statusSpan.style.color = "#38bdf8";
+        statusSpan.textContent = "Encrypting with AES-256-GCM and uploading...";
+    }
+
+    try {
+        const resp = await fetch(`${API_BASE}/patient/documents`, {
+            method: "POST",
+            headers: getAuthHeaders(),
+            body: formData
+        });
+        const data = await parseJsonResponse(resp, "Could not upload document.");
+        if (statusSpan) {
+            statusSpan.style.color = "#4ade80";
+            statusSpan.textContent = data.message || "Document encrypted and saved!";
+        }
+        fileInput.value = "";
+        document.getElementById("patientDocDesc").value = "";
+        await loadPatientDocuments();
+    } catch (err) {
+        if (statusSpan) {
+            statusSpan.style.color = "#f87171";
+            statusSpan.textContent = err.message || "Upload failed.";
+        }
+    }
+});
+
+async function downloadPatientDoc(docId, filename) {
+    try {
+        const resp = await fetch(`${API_BASE}/patient/documents/${docId}/download`, {
+            headers: getAuthHeaders()
+        });
+        if (!resp.ok) {
+            alert("Could not download document.");
+            return;
+        }
+        const blob = await resp.blob();
+        const url = window.URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = filename || `document_${docId}.pdf`;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        window.URL.revokeObjectURL(url);
+    } catch {
+        alert("Failed to download decrypted document.");
+    }
+}
+window.downloadPatientDoc = downloadPatientDoc;
+
+async function deletePatientDoc(docId) {
+    if (!confirm("Are you sure you want to permanently delete this medical document?")) return;
+    try {
+        const resp = await fetch(`${API_BASE}/patient/documents/${docId}`, {
+            method: "DELETE",
+            headers: getAuthHeaders()
+        });
+        if (resp.ok) {
+            await loadPatientDocuments();
+        } else {
+            alert("Could not delete document.");
+        }
+    } catch {
+        alert("Request failed.");
+    }
+}
+window.deletePatientDoc = deletePatientDoc;
+
+async function loadPatientDoctorReviews() {
+    const reviewsBody = document.getElementById("patientReviewsTableBody");
+    if (!reviewsBody) return;
+    try {
+        const resp = await fetch(`${API_BASE}/patient/reviews`, { headers: getAuthHeaders() });
+        if (resp.ok) {
+            const data = await resp.json();
+            const reviews = data.reviews || [];
+            if (!reviews.length) {
+                reviewsBody.innerHTML = `<tr><td colspan="5" class="text-center" style="padding: 20px; color: #94a3b8;">
+                    No doctor's observations recorded yet. Authorized doctors can review your screenings and provide observations and recommendations here.
+                </td></tr>`;
+            } else {
+                reviewsBody.innerHTML = reviews.map(r => {
+                    const dateStr = r.created_at ? r.created_at.replace("T", " ").substring(0, 16) : "—";
+                    const screeningDate = r.analysis_date ? r.analysis_date.replace("T", " ").substring(0, 16) : "—";
+                    return `<tr>
+                        <td>${dateStr}</td>
+                        <td><strong>Dr. ${r.doctor_name || "Doctor"}</strong></td>
+                        <td>${screeningDate}</td>
+                        <td><div style="max-width: 320px; word-break: break-word;">${r.clinical_notes}</div></td>
+                        <td><div style="max-width: 320px; word-break: break-word; color: #38bdf8;">${r.recommendations}</div></td>
+                    </tr>`;
+                }).join("");
+            }
+        }
+    } catch (e) {
+        console.warn("Could not load patient doctor reviews:", e);
+    }
 }
 
 document.getElementById("submitGrantAccessBtn")?.addEventListener("click", async () => {
@@ -2472,23 +2870,16 @@ document.getElementById("submitGrantAccessBtn")?.addEventListener("click", async
             },
             body: JSON.stringify({ doctor_id: doctorId, notes })
         });
-        const data = await resp.json();
-        if (resp.ok) {
-            if (msgSpan) {
-                msgSpan.style.color = "#4ade80";
-                msgSpan.textContent = data.message || "Access granted!";
-            }
-            loadPatientPortal();
-        } else {
-            if (msgSpan) {
-                msgSpan.style.color = "#f87171";
-                msgSpan.textContent = data.detail || "Could not grant access.";
-            }
+        const data = await parseJsonResponse(resp, "Could not grant access.");
+        if (msgSpan) {
+            msgSpan.style.color = "#4ade80";
+            msgSpan.textContent = data.message || "Access granted!";
         }
+        loadPatientPortal();
     } catch (err) {
         if (msgSpan) {
             msgSpan.style.color = "#f87171";
-            msgSpan.textContent = "Request failed.";
+            msgSpan.textContent = err.message || "Request failed.";
         }
     }
 });
@@ -2511,6 +2902,7 @@ async function revokeDoctorPermission(doctorId) {
 }
 window.revokeDoctorPermission = revokeDoctorPermission;
 
+
 // -------------------------------------------------------------
 // C. Doctor Dashboard Implementation
 // -------------------------------------------------------------
@@ -2530,44 +2922,137 @@ async function loadDoctorDashboard() {
         return;
     }
 
+    let isVerified = false;
+
     // 1. Fetch & display Doctor profile
     try {
         const profResp = await fetch(`${API_BASE}/doctor/profile`, { headers: getAuthHeaders() });
         if (profResp.ok) {
             const data = await profResp.json();
             const d = data.profile;
+            isVerified = Boolean(d.is_verified);
+            const doctorGreeting = document.getElementById("doctorGreeting");
+            if (doctorGreeting) {
+                doctorGreeting.innerHTML = `Doctor Workspace: <span>Dr. ${d.full_name || authUser.username}</span>`;
+            }
             document.getElementById("doctorDisplayName").textContent = `Dr. ${d.full_name || authUser.username}`;
             document.getElementById("doctorDisplayId").textContent = d.doctor_id;
+
+            const verifiedBadge = document.getElementById("doctorVerifiedBadge");
+            if (verifiedBadge) {
+                if (isVerified) {
+                    verifiedBadge.className = "portal-status-pill granted";
+                    verifiedBadge.textContent = "Verified Clinician";
+                } else {
+                    verifiedBadge.className = "portal-status-pill revoked";
+                    verifiedBadge.style.background = "rgba(245,158,11,0.2)";
+                    verifiedBadge.style.color = "#fbbf24";
+                    verifiedBadge.textContent = "Pending Verification";
+                }
+            }
+
             document.getElementById("doctorProfileDetails").innerHTML = `
-                <div><strong>Medical License:</strong> ${d.license_number || "Verified"} &bull; <strong>Specialization:</strong> ${d.specialization || "Neurology"}</div>
-                <div style="margin-top: 4px;"><strong>Hospital / Clinic:</strong> ${d.hospital_clinic || "University Clinical Center"}</div>
+                <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 8px;">
+                    <div><strong>License #:</strong> ${d.license_number || "Pending"}</div>
+                    <div><strong>Specialization:</strong> ${d.specialization || "Neurology"}</div>
+                    <div><strong>Hospital / Clinic:</strong> ${d.hospital_clinic || "Clinical Center"}</div>
+                    <div><strong>Experience:</strong> ${d.years_of_experience || 0} Years</div>
+                </div>
             `;
+
+            // Toggle unverified warning banner
+            const unverifiedBanner = document.getElementById("doctorUnverifiedBanner");
+            if (unverifiedBanner) {
+                unverifiedBanner.classList.toggle("hidden", isVerified);
+            }
         }
     } catch (e) {
         console.warn("Could not load doctor profile:", e);
     }
 
-    // 2. Fetch authorized patients
+    // 2. Fetch authorized patients (if verified)
+    const patBody = document.getElementById("doctorPatientsTableBody");
+    if (!isVerified) {
+        if (patBody) {
+            patBody.innerHTML = `<tr><td colspan="6" class="text-center" style="padding: 24px; color: #fcd34d;">
+                ⏳ Your doctor account is currently pending administrative verification.<br>
+                Patient records and screening data will be accessible here once an administrator confirms your medical credentials.
+            </td></tr>`;
+        }
+    } else {
+        try {
+            const patResp = await fetch(`${API_BASE}/doctor/patients`, { headers: getAuthHeaders() });
+            if (patResp.ok && patBody) {
+                const data = await patResp.json();
+                const patients = data.patients || [];
+                if (!patients.length) {
+                    patBody.innerHTML = `<tr><td colspan="6" class="text-center" style="padding: 24px; color: #94a3b8;">
+                        No patients have granted consent to your doctor account yet.<br>
+                        Patients can grant you access from their portal using your Doctor ID: <code>${authUser.doctor_id}</code>.
+                    </td></tr>`;
+                } else {
+                    patBody.innerHTML = patients.map(p => {
+                        const grantedDate = p.granted_at ? p.granted_at.replace("T", " ").substring(0, 10) : "—";
+                        return `<tr>
+                            <td><code>${p.patient_id}</code></td>
+                            <td><strong>${p.full_name}</strong></td>
+                            <td>${p.dob || "—"}</td>
+                            <td>${p.total_screenings || 0} Checks</td>
+                            <td>${grantedDate}</td>
+                            <td>
+                                <button type="button" class="btn-portal-small view" onclick="inspectDoctorPatient('${p.patient_id}', '${p.full_name.replace(/'/g, "\\'")}')">
+                                    View Patient Records &rarr;
+                                </button>
+                            </td>
+                        </tr>`;
+                    }).join("");
+                }
+            }
+        } catch (e) {
+            console.warn("Could not load doctor patients:", e);
+        }
+    }
+
+    // 3. Fetch past clinical reviews written by this doctor
+    await loadDoctorReviews();
+
+    // 4. Fetch clinician cryptographic access log
+    loadDoctorAuditTrail();
+}
+
+async function inspectDoctorPatient(patientId, patientName) {
+    const section = document.getElementById("doctorPatientReviewSection");
+    const title = document.getElementById("doctorSelectedPatientTitle");
+    const screeningsTableBody = document.getElementById("doctorPatientScreeningsTableBody");
+    const docsTableBody = document.getElementById("doctorPatientDocsTableBody");
+
+    if (!section || !screeningsTableBody) return;
+    section.classList.remove("hidden");
+    title.innerHTML = `Patient File: ${patientName} (<code>${patientId}</code>) <button type="button" class="btn-portal-small view" style="margin-left: 12px; font-size: 0.82rem;" onclick="openDoctorPatientCompare('${patientId}')">&#x1F4CA; Compare Past Results &rarr;</button>`;
+    screeningsTableBody.innerHTML = `<tr><td colspan="6" class="text-center">Loading patient screenings...</td></tr>`;
+    if (docsTableBody) docsTableBody.innerHTML = `<tr><td colspan="6" class="text-center">Loading shared medical documents...</td></tr>`;
+
+    // 1. Load patient shared documents
     try {
-        const patResp = await fetch(`${API_BASE}/doctor/patients`, { headers: getAuthHeaders() });
-        const patBody = document.getElementById("doctorPatientsTableBody");
-        if (patResp.ok && patBody) {
-            const data = await patResp.json();
-            const patients = data.patients || [];
-            if (!patients.length) {
-                patBody.innerHTML = `<tr><td colspan="6" class="text-center">No patients have granted consent to your doctor account yet. Patients can grant consent from their portal using your ID: <code>${authUser.doctor_id}</code>.</td></tr>`;
+        const docResp = await fetch(`${API_BASE}/doctor/patients/${patientId}/documents`, { headers: getAuthHeaders() });
+        if (docResp.ok && docsTableBody) {
+            const data = await docResp.json();
+            const docs = data.documents || [];
+            if (!docs.length) {
+                docsTableBody.innerHTML = `<tr><td colspan="6" class="text-center" style="padding: 14px; color: #94a3b8;">No medical documents shared by this patient yet.</td></tr>`;
             } else {
-                patBody.innerHTML = patients.map(p => {
-                    const grantedDate = p.granted_at ? p.granted_at.replace("T", " ").substring(0, 10) : "—";
+                docsTableBody.innerHTML = docs.map(d => {
+                    const sizeKb = (d.file_size / 1024).toFixed(1);
+                    const dateStr = d.created_at ? d.created_at.replace("T", " ").substring(0, 16) : "—";
                     return `<tr>
-                        <td><code>${p.patient_id}</code></td>
-                        <td><strong>${p.full_name}</strong></td>
-                        <td>${p.dob || "—"}</td>
-                        <td>${p.total_screenings || 0}</td>
-                        <td>${grantedDate}</td>
+                        <td><strong>${d.original_name}</strong></td>
+                        <td>${d.document_type || "Medical Document"}</td>
+                        <td>${sizeKb} KB</td>
+                        <td>${dateStr}</td>
+                        <td>${d.description || "—"}</td>
                         <td>
-                            <button type="button" class="btn-portal-small view" onclick="inspectDoctorPatient('${p.patient_id}', '${p.full_name.replace(/'/g, "\\'")}')">
-                                Review Screenings &rarr;
+                            <button type="button" class="btn-portal-small view" onclick="downloadAuthorizedDoc('${patientId}', ${d.id}, '${d.original_name.replace(/'/g, "\\'")}')">
+                                Download Decrypted
                             </button>
                         </td>
                     </tr>`;
@@ -2575,39 +3060,26 @@ async function loadDoctorDashboard() {
             }
         }
     } catch (e) {
-        console.warn("Could not load doctor patients:", e);
+        console.warn("Could not load doctor patient documents:", e);
     }
 
-    // 3. Fetch clinician cryptographic access log (Phase 4)
-    loadDoctorAuditTrail();
-}
-
-async function inspectDoctorPatient(patientId, patientName) {
-    const section = document.getElementById("doctorPatientReviewSection");
-    const title = document.getElementById("doctorSelectedPatientTitle");
-    const tableBody = document.getElementById("doctorPatientScreeningsTableBody");
-
-    if (!section || !tableBody) return;
-    section.classList.remove("hidden");
-    title.innerHTML = `Screenings for ${patientName} (<code>${patientId}</code>) <button type="button" class="btn-portal-small view" style="margin-left: 12px; font-size: 0.82rem;" onclick="openDoctorPatientCompare('${patientId}')">&#x1F4CA; Compare Longitudinal Trends &rarr;</button>`;
-    tableBody.innerHTML = `<tr><td colspan="6" class="text-center">Loading patient screenings...</td></tr>`;
-
+    // 2. Load patient screenings
     try {
         const resp = await fetch(`${API_BASE}/doctor/patients/${patientId}/analyses`, {
             headers: getAuthHeaders()
         });
         if (!resp.ok) {
-            throw new Error("Could not retrieve patient records.");
+            throw new Error("Could not retrieve patient records. Verification or active consent required.");
         }
         const data = await resp.json();
         const analyses = data.analyses || [];
 
         if (!analyses.length) {
-            tableBody.innerHTML = `<tr><td colspan="6" class="text-center">No screenings recorded for this patient yet.</td></tr>`;
+            screeningsTableBody.innerHTML = `<tr><td colspan="6" class="text-center" style="padding: 16px; color: #94a3b8;">No voice checks recorded for this patient yet.</td></tr>`;
             return;
         }
 
-        tableBody.innerHTML = analyses.map(item => {
+        screeningsTableBody.innerHTML = analyses.map(item => {
             const isTyp = (item.prediction === "CN");
             const badgeCls = isTyp ? "badge-cn" : "badge-ad";
             const resTxt = isTyp ? "Typical Voice Pattern" : "Cognitive Changes Pattern";
@@ -2615,13 +3087,16 @@ async function inspectDoctorPatient(patientId, patientName) {
 
             return `<tr>
                 <td>${dateStr}</td>
-                <td><b>${item.passage_task || "General Reading"}</b></td>
-                <td>${item.device_type || "Unspecified"} (${item.environment || "Unspecified"})</td>
+                <td><b>${item.passage_task || "General Speech"}</b></td>
+                <td><small style="color: #94a3b8;">${item.device_type || "Standard"} &bull; ${item.environment || "Quiet"}</small></td>
                 <td><span class="badge ${badgeCls}">${resTxt}</span></td>
                 <td>${item.quality_status || "Good"}</td>
                 <td>
                     <button type="button" class="btn-portal-small view" onclick="downloadAuthorizedReport('${patientId}', ${item.id})">
-                        Download Clinical PDF
+                        Download Report PDF
+                    </button>
+                    <button type="button" class="btn-portal-small grant" style="margin-left: 6px;" onclick="openDoctorReviewEditor(${item.id}, '${patientId}', '${resTxt}', '${item.passage_task || "General Speech"}')">
+                        Provide Feedback &rarr;
                     </button>
                 </td>
             </tr>`;
@@ -2629,10 +3104,127 @@ async function inspectDoctorPatient(patientId, patientName) {
 
         section.scrollIntoView({ behavior: "smooth" });
     } catch (err) {
-        tableBody.innerHTML = `<tr><td colspan="6" class="text-center" style="color: #f87171;">Failed to load patient records: ${err.message}</td></tr>`;
+        screeningsTableBody.innerHTML = `<tr><td colspan="6" class="text-center" style="color: #f87171;">Failed to load patient records: ${err.message}</td></tr>`;
     }
 }
 window.inspectDoctorPatient = inspectDoctorPatient;
+
+function openDoctorReviewEditor(analysisId, patientId, resTxt, task) {
+    const section = document.getElementById("doctorReviewEditorSection");
+    const idInput = document.getElementById("reviewAnalysisId");
+    const summaryDiv = document.getElementById("reviewEditorAiSummary");
+
+    if (!section || !idInput) return;
+    idInput.value = analysisId;
+    if (summaryDiv) {
+        summaryDiv.innerHTML = `Screening #${analysisId} (${task}): <strong>${resTxt}</strong>`;
+    }
+    section.classList.remove("hidden");
+    section.scrollIntoView({ behavior: "smooth" });
+}
+window.openDoctorReviewEditor = openDoctorReviewEditor;
+
+document.getElementById("cancelDoctorReviewBtn")?.addEventListener("click", () => {
+    document.getElementById("doctorReviewEditorSection")?.classList.add("hidden");
+});
+
+document.getElementById("doctorReviewForm")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const analysisId = document.getElementById("reviewAnalysisId")?.value;
+    const notes = document.getElementById("reviewClinicalNotes")?.value;
+    const recs = document.getElementById("reviewRecommendations")?.value;
+    const statusSpan = document.getElementById("doctorReviewSaveStatus");
+
+    if (!analysisId || !notes || !recs) return;
+
+    if (statusSpan) {
+        statusSpan.style.color = "#38bdf8";
+        statusSpan.textContent = "Saving clinical review...";
+    }
+
+    try {
+        const resp = await fetch(`${API_BASE}/doctor/reviews`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json", ...getAuthHeaders() },
+            body: JSON.stringify({
+                analysis_id: parseInt(analysisId, 10),
+                clinical_notes: notes,
+                recommendations: recs
+            })
+        });
+        const data = await parseJsonResponse(resp, "Failed to save clinical review.");
+        if (statusSpan) {
+            statusSpan.style.color = "#4ade80";
+            statusSpan.textContent = data.message || "Review saved successfully!";
+        }
+        setTimeout(() => {
+            document.getElementById("doctorReviewEditorSection")?.classList.add("hidden");
+            loadDoctorReviews();
+        }, 800);
+    } catch (err) {
+        if (statusSpan) {
+            statusSpan.style.color = "#f87171";
+            statusSpan.textContent = err.message || "Save failed.";
+        }
+    }
+});
+
+async function loadDoctorReviews() {
+    const reviewsBody = document.getElementById("doctorMyReviewsTableBody");
+    if (!reviewsBody) return;
+    try {
+        const resp = await fetch(`${API_BASE}/doctor/reviews`, { headers: getAuthHeaders() });
+        if (resp.ok) {
+            const data = await resp.json();
+            const reviews = data.reviews || [];
+            if (!reviews.length) {
+                reviewsBody.innerHTML = `<tr><td colspan="6" class="text-center" style="padding: 20px; color: #94a3b8;">
+                    No doctor's observations written yet. Review a patient's screening above to add observations and recommendations.
+                </td></tr>`;
+            } else {
+                reviewsBody.innerHTML = reviews.map(r => {
+                    const dateStr = r.created_at ? r.created_at.replace("T", " ").substring(0, 16) : "—";
+                    const screeningDate = r.analysis_date ? r.analysis_date.replace("T", " ").substring(0, 16) : "—";
+                    const resTxt = r.prediction === "CN" ? "Typical Voice Pattern" : "Cognitive Changes Pattern";
+                    return `<tr>
+                        <td>${dateStr}</td>
+                        <td><strong>${r.patient_name || r.patient_id}</strong></td>
+                        <td>${screeningDate}</td>
+                        <td>${resTxt}</td>
+                        <td><div style="max-width: 260px; word-break: break-word;">${r.clinical_notes}</div></td>
+                        <td><div style="max-width: 260px; word-break: break-word; color: #38bdf8;">${r.recommendations}</div></td>
+                    </tr>`;
+                }).join("");
+            }
+        }
+    } catch (e) {
+        console.warn("Could not load doctor reviews:", e);
+    }
+}
+
+async function downloadAuthorizedDoc(patientId, docId, filename) {
+    try {
+        const resp = await fetch(`${API_BASE}/doctor/patients/${patientId}/documents/${docId}/download`, {
+            headers: getAuthHeaders()
+        });
+        if (!resp.ok) {
+            alert("Could not download document: Access forbidden or expired.");
+            return;
+        }
+        const blob = await resp.blob();
+        const url = window.URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = filename || `Patient_${patientId}_Doc_${docId}.pdf`;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        window.URL.revokeObjectURL(url);
+    } catch {
+        alert("Failed to download decrypted document.");
+    }
+}
+window.downloadAuthorizedDoc = downloadAuthorizedDoc;
 
 async function downloadAuthorizedReport(patientId, analysisId) {
     try {

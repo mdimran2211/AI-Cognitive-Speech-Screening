@@ -171,9 +171,16 @@ def decode_access_token(token: str) -> Dict[str, Any]:
 
     encoded_header, encoded_payload, encoded_signature = parts
 
-    signing_input = f"{encoded_header}.{encoded_payload}".encode("ascii")
-    expected_signature = hmac.new(JWT_SECRET.encode("utf-8"), signing_input, hashlib.sha256).digest()
-    actual_signature = _base64url_decode(encoded_signature)
+    try:
+        signing_input = f"{encoded_header}.{encoded_payload}".encode("ascii")
+        expected_signature = hmac.new(JWT_SECRET.encode("utf-8"), signing_input, hashlib.sha256).digest()
+        actual_signature = _base64url_decode(encoded_signature)
+    except Exception:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Malformed token encoding.",
+            headers={"WWW-Authenticate": "Bearer"}
+        )
 
     if not secrets.compare_digest(actual_signature, expected_signature):
         raise HTTPException(
@@ -265,7 +272,7 @@ def get_optional_user(credentials: Optional[HTTPAuthorizationCredentials] = Depe
         return None
     try:
         return get_current_user(credentials)
-    except HTTPException:
+    except Exception:
         return None
 
 

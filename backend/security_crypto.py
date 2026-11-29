@@ -38,6 +38,7 @@ DATA_DIR = pathlib.Path(os.environ.get("DATA_DIR") or os.environ.get("PERSISTENT
 VAULT_DIR = DATA_DIR / "encrypted_vault"
 VAULT_AUDIO_DIR = VAULT_DIR / "audio"
 VAULT_REPORTS_DIR = VAULT_DIR / "reports"
+VAULT_DOCS_DIR = VAULT_DIR / "documents"
 
 MAGIC_HEADER = b"A256"  # 4 bytes identification header
 NONCE_LEN = 12          # 96-bit standard nonce for GCM
@@ -374,6 +375,7 @@ def init_vault_db():
     """Ensure vault directories and tracking database table exist."""
     VAULT_AUDIO_DIR.mkdir(parents=True, exist_ok=True)
     VAULT_REPORTS_DIR.mkdir(parents=True, exist_ok=True)
+    VAULT_DOCS_DIR.mkdir(parents=True, exist_ok=True)
 
     from backend.database import get_connection
     with get_connection() as conn:
@@ -418,7 +420,7 @@ def store_encrypted_artifact(
     ciphertext, nonce, tag = encrypt_aes_gcm(plaintext, key=entity_key, aad=aad)
     envelope = pack_envelope(ciphertext, nonce, tag)
 
-    target_dir = VAULT_AUDIO_DIR if artifact_type == "audio" else VAULT_REPORTS_DIR
+    target_dir = VAULT_AUDIO_DIR if artifact_type == "audio" else (VAULT_DOCS_DIR if artifact_type == "document" else VAULT_REPORTS_DIR)
     vault_filename = f"{artifact_type}_{analysis_id}_{secrets.token_hex(4)}.enc"
     target_path = target_dir / vault_filename
     target_path.write_bytes(envelope)
@@ -504,7 +506,7 @@ def retrieve_decrypted_artifact(
         else:
             raise PermissionError("Access denied.")
 
-    target_dir = VAULT_AUDIO_DIR if artifact_type == "audio" else VAULT_REPORTS_DIR
+    target_dir = VAULT_AUDIO_DIR if artifact_type == "audio" else (VAULT_DOCS_DIR if artifact_type == "document" else VAULT_REPORTS_DIR)
     target_path = target_dir / record["vault_filename"]
     if not target_path.exists():
         raise FileNotFoundError(f"Vault file missing: {record['vault_filename']}.")
