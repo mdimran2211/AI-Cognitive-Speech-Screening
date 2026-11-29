@@ -1323,7 +1323,22 @@ def batch_analyze(files: List[UploadFile] = File(...)):
 # ---------------------------------------------------------------------------
 # Pre-Security Fix: Admin-Only Doctor Verification
 # ---------------------------------------------------------------------------
-ADMIN_SECRET = os.environ.get("ADMIN_SECRET", "admin-dev-secret-change-in-prod")
+# Admin secret for doctor verification — must be set via environment variable in production.
+# In development (no env var), a known fallback is used for local convenience only.
+# In production (RENDER=true or PRODUCTION=true), startup will abort if ADMIN_SECRET is absent.
+_ADMIN_SECRET_RAW = os.environ.get("ADMIN_SECRET")
+_IS_PRODUCTION_ADMIN = os.environ.get("RENDER") or os.environ.get("PRODUCTION")
+
+_KNOWN_DEV_FALLBACK_ADMIN = "admin-dev-secret-change-in-prod"
+
+if _IS_PRODUCTION_ADMIN and not _ADMIN_SECRET_RAW:
+    raise RuntimeError(
+        "FATAL: ADMIN_SECRET environment variable is not set. "
+        "Production startup aborted to prevent use of a known development fallback. "
+        "Set ADMIN_SECRET in your Render Environment Variables before deploying."
+    )
+
+ADMIN_SECRET = _ADMIN_SECRET_RAW or _KNOWN_DEV_FALLBACK_ADMIN
 
 
 @app.post("/admin/doctors/{doctor_id}/verify")

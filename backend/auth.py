@@ -10,8 +10,22 @@ from typing import Optional, Dict, Any, List
 from fastapi import HTTPException, status, Depends
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 
-# Secret key for JWT signing - load from environment variable with fallback
-JWT_SECRET = os.environ.get("JWT_SECRET", "voicecheck_cognitive_speech_research_secret_key_2026_secured")
+# Secret key for JWT signing — must be set via environment variable in production.
+# In development (no env var set), a known fallback is used for local convenience.
+# In production (RENDER=true or PRODUCTION=true), startup will abort if JWT_SECRET is absent.
+_JWT_SECRET_RAW = os.environ.get("JWT_SECRET")
+_IS_PRODUCTION = os.environ.get("RENDER") or os.environ.get("PRODUCTION")
+
+_KNOWN_DEV_FALLBACK_JWT = "voicecheck_cognitive_speech_research_secret_key_2026_secured"
+
+if _IS_PRODUCTION and not _JWT_SECRET_RAW:
+    raise RuntimeError(
+        "FATAL: JWT_SECRET environment variable is not set. "
+        "Production startup aborted to prevent use of a known development fallback. "
+        "Set JWT_SECRET in your Render Environment Variables before deploying."
+    )
+
+JWT_SECRET = _JWT_SECRET_RAW or _KNOWN_DEV_FALLBACK_JWT
 JWT_ALGORITHM = "HS256"
 JWT_EXPIRATION_HOURS = 24
 

@@ -145,6 +145,25 @@ EVP_CTRL_AEAD_SET_TAG = 0x11
 
 
 # ---------------------------------------------------------------------------
+# Production startup guard: abort if STORAGE_MASTER_KEY is unset on Render.
+# In local development (no RENDER/PRODUCTION env var), an ephemeral in-process
+# key is used as a convenience fallback — data encrypted with it is lost on
+# restart, which is acceptable for local testing only.
+# ---------------------------------------------------------------------------
+_IS_PRODUCTION_VAULT = os.environ.get("RENDER") or os.environ.get("PRODUCTION")
+_HAS_VAULT_KEY = (
+    os.environ.get("STORAGE_MASTER_KEY") or os.environ.get("STORAGE_KEY_SECRET")
+)
+
+if _IS_PRODUCTION_VAULT and not _HAS_VAULT_KEY:
+    raise RuntimeError(
+        "FATAL: STORAGE_MASTER_KEY environment variable is not set. "
+        "Production startup aborted to prevent silent use of an ephemeral key. "
+        "Any files encrypted with an ephemeral key are permanently unrecoverable after restart. "
+        "Set STORAGE_MASTER_KEY in your Render Environment Variables before deploying."
+    )
+
+# ---------------------------------------------------------------------------
 # Key Management Service (KMS Adapter)
 # ---------------------------------------------------------------------------
 _EPHEMERAL_KEY: Optional[bytes] = None
