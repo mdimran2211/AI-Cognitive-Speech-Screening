@@ -3,6 +3,7 @@ import json
 import logging
 import os
 import tempfile
+from datetime import datetime
 from pathlib import Path
 from typing import Dict, Any, List, Optional
 
@@ -11,9 +12,10 @@ os.environ.setdefault("MPLCONFIGDIR", tempfile.gettempdir())
 import joblib
 import numpy as np
 import pandas as pd
-from fastapi import FastAPI, File, UploadFile, HTTPException, Form
+from fastapi import FastAPI, File, UploadFile, HTTPException, Form, Depends, status, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response
+from pydantic import BaseModel, Field
 
 from backend.audio_analysis import extract_features
 from backend.audio_utils import (
@@ -24,7 +26,13 @@ from backend.linguistic_features import (
     transcribe_audio, extract_linguistic_features
 )
 from backend import database
+from backend import ledger
+from backend import security_crypto
 from backend.reports import generate_pdf_report
+from backend.auth import (
+    hash_password, verify_password, create_access_token,
+    get_current_user, get_optional_user, require_patient, require_doctor
+)
 
 logger = logging.getLogger("api")
 logging.basicConfig(level=logging.INFO)
@@ -72,6 +80,426 @@ app.add_middleware(
 
 # Initialize database tables on startup
 database.init_db()
+ledger.init_ledger_db()
+security_crypto.init_vault_db()
+
+
+# ---------------------------------------------------------------------------
+# Phase 2: Pydantic Schemas for Authentication & Role-Based Access Control
+# ---------------------------------------------------------------------------
+class RegisterRequest(BaseModel):
+    username: str
+    email: str
+    password: str
+    role: str  # 'patient' or 'doctor'
+    full_name: str
+    dob: Optional[str] = ""
+    gender: Optional[str] = ""
+    contact_phone: Optional[str] = ""
+    emergency_contact: Optional[str] = ""
+    medical_notes: Optional[str] = ""
+    license_number: Optional[str] = ""
+    specialization: Optional[str] = "Neurology / Cognitive Assessment"
+    hospital_clinic: Optional[str] = ""
+
+
+class LoginRequest(BaseModel):
+    username: str
+    password: str
+
+
+class PatientProfileUpdateRequest(BaseModel):
+    full_name: Optional[str] = None
+    dob: Optional[str] = None
+    gender: Optional[str] = None
+    contact_phone: Optional[str] = None
+    emergency_contact: Optional[str] = None
+    medical_notes: Optional[str] = None
+
+
+class DoctorProfileUpdateRequest(BaseModel):
+    full_name: Optional[str] = None
+    license_number: Optional[str] = None
+    specialization: Optional[str] = None
+    hospital_clinic: Optional[str] = None
+
+
+class GrantAccessRequest(BaseModel):
+    doctor_id: str
+    notes: Optional[str] = ""
+
+
+# ---------------------------------------------------------------------------
+# Phase 2: Authentication & Profile Endpoints
+# ---------------------------------------------------------------------------
+@app.post("/auth/register")
+def register(req: RegisterRequest):
+    username = req.username.strip().lower()
+    if len(username) < 3 or not username.replace("_", "").isalnum():
+        raise HTTPException(
+            status_code=400,
+            detail="Username must be at least 3 characters and contain only letters, numbers, and underscores."
+        )
+    if len(req.password) < 6:
+        raise HTTPException(status_code=400, detail="Password must be at least 6 characters long.")
+    if "@" not in req.email or "." not in req.email:
+        raise HTTPException(status_code=400, detail="Please provide a valid email address.")
+    if req.role not in ("patient", "doctor"):
+        raise HTTPException(status_code=400, detail="Role must be either 'patient' or 'doctor'.")
+    if not req.full_name.strip():
+        raise HTTPException(status_code=400, detail="Full name is required.")
+    if req.role == "doctor" and not (req.license_number and req.license_number.strip()):
+        raise HTTPException(status_code=400, detail="Professional license number is required for doctor registration.")
+
+    if database.get_user_by_username(username):
+        raise HTTPException(status_code=400, detail="This username is already taken. Please choose another.")
+    if database.get_user_by_email(req.email):
+        raise HTTPException(status_code=400, detail="An account with this email address already exists.")
+
+    pwd_hash = hash_password(req.password)
+    user_id = database.create_user(
+        username=username,
+        email=req.email,
+        password_hash=pwd_hash,
+        role=req.role
+    )
+
+    profile_info = {}
+    if req.role == "patient":
+        pat_id = database.create_patient_profile(
+            user_id=user_id,
+            full_name=req.full_name,
+            dob=req.dob or "",
+            gender=req.gender or "",
+            contact_phone=req.contact_phone or "",
+            emergency_contact=req.emergency_contact or "",
+            medical_notes=req.medical_notes or ""
+        )
+        profile_info = database.get_patient_profile_by_patient_id(pat_id)
+        token_payload = {
+            "user_id": user_id,
+            "username": username,
+            "role": "patient",
+            "patient_id": pat_id
+        }
+    else:
+        doc_id = database.create_doctor_profile(
+            user_id=user_id,
+            full_name=req.full_name,
+            license_number=req.license_number,
+            specialization=req.specialization or "Neurology / Cognitive Assessment",
+            hospital_clinic=req.hospital_clinic or ""
+        )
+        profile_info = database.get_doctor_profile_by_doctor_id(doc_id)
+        token_payload = {
+            "user_id": user_id,
+            "username": username,
+            "role": "doctor",
+            "doctor_id": doc_id
+        }
+
+    token = create_access_token(token_payload)
+    return {
+        "access_token": token,
+        "token_type": "bearer",
+        "user": {
+            "id": user_id,
+            "username": username,
+            "email": req.email,
+            "role": req.role,
+            "profile": profile_info
+        }
+    }
+
+
+@app.post("/auth/login")
+def login(req: LoginRequest):
+    username = req.username.strip().lower()
+    user = database.get_user_by_username(username)
+    if not user or not verify_password(req.password, user["password_hash"]):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid username or password.",
+            headers={"WWW-Authenticate": "Bearer"}
+        )
+    if not user.get("is_active", 1):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="This account is deactivated.")
+
+    profile_info = {}
+    token_payload = {
+        "user_id": user["id"],
+        "username": user["username"],
+        "role": user["role"]
+    }
+
+    if user["role"] == "patient":
+        prof = database.get_patient_profile_by_user_id(user["id"])
+        if prof:
+            token_payload["patient_id"] = prof["patient_id"]
+            profile_info = prof
+    elif user["role"] == "doctor":
+        prof = database.get_doctor_profile_by_user_id(user["id"])
+        if prof:
+            token_payload["doctor_id"] = prof["doctor_id"]
+            profile_info = prof
+
+    token = create_access_token(token_payload)
+    return {
+        "access_token": token,
+        "token_type": "bearer",
+        "user": {
+            "id": user["id"],
+            "username": user["username"],
+            "email": user["email"],
+            "role": user["role"],
+            "profile": profile_info
+        }
+    }
+
+
+@app.get("/auth/me")
+def get_auth_me(current_user: Dict[str, Any] = Depends(get_current_user)):
+    safe_user = dict(current_user)
+    safe_user.pop("password_hash", None)
+    return {"user": safe_user}
+
+
+# ---------------------------------------------------------------------------
+# Phase 2: Patient Profile & Doctor Access Management
+# ---------------------------------------------------------------------------
+@app.get("/patient/profile")
+def get_patient_profile(current_user: Dict[str, Any] = Depends(require_patient)):
+    prof = database.get_patient_profile_by_user_id(current_user["id"])
+    if not prof:
+        raise HTTPException(status_code=404, detail="Patient profile not found.")
+    return {"profile": prof}
+
+
+@app.put("/patient/profile")
+def update_patient_profile_endpoint(
+    req: PatientProfileUpdateRequest,
+    current_user: Dict[str, Any] = Depends(require_patient)
+):
+    update_data = {k: v for k, v in req.model_dump().items() if v is not None}
+    success = database.update_patient_profile(current_user["patient_id"], update_data)
+    if not success:
+        raise HTTPException(status_code=400, detail="Could not update patient profile.")
+    updated = database.get_patient_profile_by_patient_id(current_user["patient_id"])
+    return {"message": "Profile updated successfully.", "profile": updated}
+
+
+@app.get("/patient/doctors")
+def get_available_doctors(current_user: Dict[str, Any] = Depends(require_patient)):
+    """List verified doctors available for patient access grants."""
+    return {"doctors": database.list_doctors()}
+
+
+@app.get("/patient/access-grants")
+def get_patient_grants(current_user: Dict[str, Any] = Depends(require_patient)):
+    """List doctors who currently have or previously had access to this patient's records."""
+    grants = database.get_patient_access_grants(current_user["patient_id"])
+    return {"grants": grants}
+
+
+@app.post("/patient/access-grants")
+def create_patient_access_grant(
+    req: GrantAccessRequest,
+    current_user: Dict[str, Any] = Depends(require_patient)
+):
+    """Grant patient consent to a specific doctor to view reports and analyses."""
+    doc = database.get_doctor_profile_by_doctor_id(req.doctor_id)
+    if not doc:
+        raise HTTPException(status_code=404, detail="Doctor ID not found.")
+    database.grant_doctor_access(current_user["patient_id"], req.doctor_id, req.notes or "")
+
+    # Phase 4: Record consent grant in cryptographic audit ledger
+    grant_payload_hash = ledger.compute_sha256(f"GRANT:{current_user['patient_id']}:{req.doctor_id}")
+    ledger.record_audit_event(
+        event_type="DOCTOR_ACCESS_GRANTED",
+        entity_id=f"ACCESS-{current_user['patient_id']}-{req.doctor_id}",
+        actor_id=current_user["patient_id"],
+        payload_hash=grant_payload_hash,
+        metadata={"doctor_id": req.doctor_id, "action": "granted"}
+    )
+
+    return {
+        "message": f"Access successfully granted to Dr. {doc['full_name']}.",
+        "doctor_id": req.doctor_id,
+        "status": "granted"
+    }
+
+
+@app.delete("/patient/access-grants/{doctor_id}")
+def revoke_patient_access_grant(
+    doctor_id: str,
+    current_user: Dict[str, Any] = Depends(require_patient)
+):
+    """Revoke doctor access to this patient's records immediately."""
+    success = database.revoke_doctor_access(current_user["patient_id"], doctor_id)
+    if not success:
+        raise HTTPException(status_code=404, detail="Access grant not found or already revoked.")
+
+    # Phase 4: Record consent revocation in cryptographic audit ledger
+    revoke_payload_hash = ledger.compute_sha256(f"REVOKE:{current_user['patient_id']}:{doctor_id}")
+    ledger.record_audit_event(
+        event_type="DOCTOR_ACCESS_REVOKED",
+        entity_id=f"ACCESS-{current_user['patient_id']}-{doctor_id}",
+        actor_id=current_user["patient_id"],
+        payload_hash=revoke_payload_hash,
+        metadata={"doctor_id": doctor_id, "action": "revoked"}
+    )
+
+    return {"message": f"Access for doctor {doctor_id} has been revoked.", "status": "revoked"}
+
+
+# ---------------------------------------------------------------------------
+# Phase 2: Doctor Profile & Authorized Patients
+# ---------------------------------------------------------------------------
+@app.get("/doctor/profile")
+def get_doctor_profile(current_user: Dict[str, Any] = Depends(require_doctor)):
+    prof = database.get_doctor_profile_by_user_id(current_user["id"])
+    if not prof:
+        raise HTTPException(status_code=404, detail="Doctor profile not found.")
+    return {"profile": prof}
+
+
+@app.put("/doctor/profile")
+def update_doctor_profile_endpoint(
+    req: DoctorProfileUpdateRequest,
+    current_user: Dict[str, Any] = Depends(require_doctor)
+):
+    doc_id = current_user["doctor_id"]
+    now_str = datetime.now().isoformat()
+    update_data = {k: v for k, v in req.model_dump().items() if v is not None}
+    if not update_data:
+        raise HTTPException(status_code=400, detail="No fields provided to update.")
+
+    fields = ["full_name", "license_number", "specialization", "hospital_clinic"]
+    updates = []
+    params = []
+    for f in fields:
+        if f in update_data:
+            updates.append(f"{f} = ?")
+            params.append(update_data[f])
+    updates.append("updated_at = ?")
+    params.append(now_str)
+    params.append(doc_id)
+
+    with database.get_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute(f"UPDATE doctor_profiles SET {', '.join(updates)} WHERE doctor_id = ?", params)
+        conn.commit()
+
+    updated = database.get_doctor_profile_by_doctor_id(doc_id)
+    return {"message": "Doctor profile updated successfully.", "profile": updated}
+
+
+@app.get("/doctor/patients")
+def get_authorized_patients(current_user: Dict[str, Any] = Depends(require_doctor)):
+    """List all patients who have granted active consent to this doctor."""
+    patients = database.get_doctor_authorized_patients(current_user["doctor_id"])
+    return {"patients": patients, "total": len(patients)}
+
+
+@app.get("/doctor/patients/{patient_id}/analyses")
+def get_authorized_patient_analyses(
+    patient_id: str,
+    current_user: Dict[str, Any] = Depends(require_doctor)
+):
+    """Retrieve speech screenings for an authorized patient."""
+    if not database.check_doctor_patient_access(current_user["doctor_id"], patient_id):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Access denied: Patient {patient_id} has not granted active viewing consent to your doctor account."
+        )
+    patient_prof = database.get_patient_profile_by_patient_id(patient_id)
+    analyses = database.get_analyses(patient_id=patient_id)
+    return {
+        "patient": patient_prof,
+        "analyses": analyses,
+        "total": len(analyses)
+    }
+
+
+@app.get("/doctor/patients/{patient_id}/analyses/{analysis_id}")
+def get_authorized_patient_analysis_detail(
+    patient_id: str,
+    analysis_id: int,
+    current_user: Dict[str, Any] = Depends(require_doctor)
+):
+    """Retrieve detailed acoustic and linguistic features of an authorized patient analysis."""
+    if not database.check_doctor_patient_access(current_user["doctor_id"], patient_id):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Access denied: Patient {patient_id} has not granted active consent to your doctor account."
+        )
+    item = database.get_analysis_by_id(analysis_id)
+    if not item or item.get("patient_id") != patient_id:
+        raise HTTPException(status_code=404, detail="Analysis record not found for this patient.")
+    return item
+
+
+@app.get("/doctor/patients/{patient_id}/analyses/{analysis_id}/report")
+def download_authorized_patient_report(
+    patient_id: str,
+    analysis_id: int,
+    current_user: Dict[str, Any] = Depends(require_doctor)
+):
+    """Generate and stream PDF report for an authorized patient's analysis."""
+    if not database.check_doctor_patient_access(current_user["doctor_id"], patient_id):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Access denied: Patient {patient_id} has not granted active consent to your doctor account."
+        )
+    item = database.get_analysis_by_id(analysis_id)
+    if not item or item.get("patient_id") != patient_id:
+        raise HTTPException(status_code=404, detail="Analysis record not found for this patient.")
+
+    # Phase 5: Retrieve through access-controlled AES-256-GCM decryption
+    try:
+        pdf_bytes = security_crypto.retrieve_decrypted_artifact("report", analysis_id, current_user)
+    except FileNotFoundError:
+        # Not yet vaulted: generate, encrypt under AES-256-GCM and store in vault
+        pdf_bytes = generate_pdf_report(item)
+        security_crypto.store_encrypted_artifact(
+            artifact_type="report",
+            analysis_id=analysis_id,
+            plaintext=pdf_bytes,
+            patient_id=patient_id
+        )
+    except PermissionError as pe:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(pe))
+    except security_crypto.CryptographicIntegrityError as cie:
+        raise HTTPException(
+            status_code=500,
+            detail=f"Cryptographic integrity error: Encrypted report corrupted or authentication tag mismatch ({cie})."
+        )
+
+    filename = f"Patient_{patient_id}_Screening_{analysis_id}.pdf"
+
+    # Phase 4: Record doctor clinical report access in cryptographic audit ledger
+    pdf_sha256 = ledger.compute_sha256(pdf_bytes)
+    ledger.record_audit_event(
+        event_type="DOCTOR_REPORT_ACCESSED",
+        entity_id=f"ANALYSIS-{analysis_id}",
+        actor_id=current_user["doctor_id"],
+        payload_hash=pdf_sha256,
+        metadata={
+            "patient_id": patient_id,
+            "analysis_id": analysis_id,
+            "filename": filename,
+            "action": "doctor_clinical_access"
+        }
+    )
+
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"'
+        }
+    )
+
 
 
 @app.get("/api")
@@ -135,11 +563,41 @@ def system_health():
 
 
 @app.post("/analyze-audio")
-def analyze_audio(file: UploadFile = File(...)):
+def analyze_audio(
+    file: UploadFile = File(...),
+    device_type: str = Form("Unspecified"),
+    environment: str = Form("Unspecified"),
+    passage_task: str = Form("Unspecified"),
+    notes: str = Form(""),
+    patient_id: Optional[str] = Form(None),
+    current_user: Optional[Dict[str, Any]] = Depends(get_optional_user)
+):
     if not file.filename:
         raise HTTPException(
             status_code=400,
             detail="Please choose a voice recording file.",
+        )
+
+    # RBAC / Patient ID resolution: prevent spoofing
+    assigned_patient_id = None
+    if current_user:
+        if current_user["role"] == "patient":
+            # Authenticated patient always owns their recording
+            assigned_patient_id = current_user.get("patient_id")
+        elif current_user["role"] == "doctor":
+            # Doctor administering test on behalf of a patient
+            if patient_id:
+                if not database.check_doctor_patient_access(current_user["doctor_id"], patient_id):
+                    raise HTTPException(
+                        status_code=status.HTTP_403_FORBIDDEN,
+                        detail=f"Doctor {current_user['doctor_id']} does not have authorized access to patient {patient_id}."
+                    )
+                assigned_patient_id = patient_id
+    elif patient_id:
+        # Unauthenticated request cannot claim a patient ID
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Authentication required to assign screening to a specific patient ID."
         )
 
     filename = Path(file.filename).name
@@ -245,6 +703,15 @@ def analyze_audio(file: UploadFile = File(...)):
         if ling_features:
             saved_features["_linguistic"] = ling_features
 
+        session_metadata = {
+            "device_type": device_type,
+            "environment": environment,
+            "passage_task": passage_task,
+            "notes": notes,
+            "snr_db": quality.get("snr_db"),
+            "clipping_detected": quality.get("clipping_detected", False)
+        }
+
         analysis_id = database.save_analysis(
             filename=filename,
             duration_seconds=round(duration, 2),
@@ -253,8 +720,40 @@ def analyze_audio(file: UploadFile = File(...)):
             ad_score=ad_score,
             quality_status=quality["status"],
             features_dict=saved_features,
-            visuals_dict=visuals
+            visuals_dict=visuals,
+            device_type=device_type,
+            environment=environment,
+            passage_task=passage_task,
+            patient_id=assigned_patient_id,
+            notes=notes,
+            session_metadata=session_metadata
         )
+
+        # Phase 4: Record analysis and feature hash in cryptographic audit ledger
+        features_hash = ledger.compute_sha256(json.dumps(saved_features, sort_keys=True))
+        ledger_event = ledger.record_audit_event(
+            event_type="ANALYSIS_RECORDED",
+            entity_id=f"ANALYSIS-{analysis_id}",
+            actor_id=assigned_patient_id or (current_user["username"] if current_user else "ANONYMOUS"),
+            payload_hash=features_hash,
+            metadata={
+                "analysis_id": analysis_id,
+                "prediction": pred_label,
+                "quality_status": quality["status"],
+                "duration_seconds": round(duration, 2)
+            }
+        )
+
+        # Phase 5: Encrypt audio recording under AES-256-GCM in secure vault
+        try:
+            security_crypto.store_encrypted_artifact(
+                artifact_type="audio",
+                analysis_id=analysis_id,
+                plaintext=contents,
+                patient_id=assigned_patient_id
+            )
+        except Exception as vault_err:
+            logger.warning("Could not store encrypted audio in vault: %s", vault_err)
 
         return {
             "filename": filename,
@@ -272,6 +771,8 @@ def analyze_audio(file: UploadFile = File(...)):
                 "Please consult a doctor if you have health concerns."
             ),
             "analysis_id": analysis_id,
+            "patient_id": assigned_patient_id,
+            "recording_metadata": session_metadata,
             "quality": quality,
             "speech_visuals": visuals,
             "voice_details": voice_details,
@@ -324,59 +825,234 @@ def list_history(
     search: str = "",
     sort: str = "date_desc",
     date_from: Optional[str] = None,
-    date_to: Optional[str] = None
+    date_to: Optional[str] = None,
+    patient_id: Optional[str] = None,
+    current_user: Optional[Dict[str, Any]] = Depends(get_optional_user)
 ):
-    """Retrieve past screening history from the local SQLite database."""
+    """Retrieve past screening history with Role-Based Access Control."""
     s = search if isinstance(search, str) else ""
     so = sort if isinstance(sort, str) else "date_desc"
     df = date_from if isinstance(date_from, str) else None
     dt = date_to if isinstance(date_to, str) else None
-    items = database.get_analyses(search=s, sort_by=so, date_from=df, date_to=dt)
-    return {"analyses": items, "total": len(items)}
+
+    if current_user:
+        if current_user["role"] == "patient":
+            # Strict patient data isolation: patient can ONLY view their own records
+            items = database.get_analyses(
+                search=s, sort_by=so, date_from=df, date_to=dt,
+                patient_id=current_user["patient_id"]
+            )
+            return {
+                "analyses": items,
+                "total": len(items),
+                "user_role": "patient",
+                "patient_id": current_user["patient_id"]
+            }
+        elif current_user["role"] == "doctor":
+            # If a specific patient_id is requested, verify doctor holds an active grant
+            if patient_id:
+                if not database.check_doctor_patient_access(current_user["doctor_id"], patient_id):
+                    raise HTTPException(
+                        status_code=status.HTTP_403_FORBIDDEN,
+                        detail="Access denied. Patient has not granted consent to view records."
+                    )
+                items = database.get_analyses(search=s, sort_by=so, date_from=df, date_to=dt, patient_id=patient_id)
+                return {"analyses": items, "total": len(items), "user_role": "doctor", "patient_id": patient_id}
+            else:
+                # Return records for all patients who granted active access to this doctor
+                auth_patients = database.get_doctor_authorized_patients(current_user["doctor_id"])
+                pat_ids = [p["patient_id"] for p in auth_patients]
+                all_items = []
+                for pid in pat_ids:
+                    all_items.extend(database.get_analyses(search=s, sort_by=so, date_from=df, date_to=dt, patient_id=pid))
+                return {"analyses": all_items, "total": len(all_items), "user_role": "doctor"}
+
+    # Unauthenticated / Legacy access: only view unassigned legacy records
+    items = database.get_analyses(search=s, sort_by=so, date_from=df, date_to=dt, patient_id="legacy")
+    return {"analyses": items, "total": len(items), "user_role": "public_legacy"}
 
 
 @app.get("/history/{analysis_id}")
-def get_history_detail(analysis_id: int):
+def get_history_detail(
+    analysis_id: int,
+    current_user: Optional[Dict[str, Any]] = Depends(get_optional_user)
+):
     item = database.get_analysis_by_id(analysis_id)
     if not item:
         raise HTTPException(status_code=404, detail="Analysis not found.")
+
+    rec_pid = item.get("patient_id")
+    if rec_pid:
+        if not current_user:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Authentication required to view patient records."
+            )
+        if current_user["role"] == "patient":
+            if current_user.get("patient_id") != rec_pid:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Access denied: You can only view your own records."
+                )
+        elif current_user["role"] == "doctor":
+            if not database.check_doctor_patient_access(current_user["doctor_id"], rec_pid):
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail=f"Access denied: Patient {rec_pid} has not granted active consent."
+                )
     return item
 
 
 @app.delete("/history/{analysis_id}")
-def delete_history_item(analysis_id: int):
-    success = database.delete_analysis(analysis_id)
-    if not success:
+def delete_history_item(
+    analysis_id: int,
+    current_user: Optional[Dict[str, Any]] = Depends(get_optional_user)
+):
+    item = database.get_analysis_by_id(analysis_id)
+    if not item:
         raise HTTPException(status_code=404, detail="Analysis not found.")
+
+    rec_pid = item.get("patient_id")
+    if rec_pid:
+        if not current_user:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Authentication required to delete records."
+            )
+        if current_user["role"] == "doctor":
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Forbidden: Doctors cannot delete patient records."
+            )
+        if current_user["role"] == "patient" and current_user.get("patient_id") != rec_pid:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Forbidden: Cannot delete records belonging to another patient."
+            )
+
+    success = database.delete_analysis(analysis_id)
     return {"message": "Record deleted successfully.", "id": analysis_id}
 
 
 @app.delete("/history")
-def clear_history():
-    count = database.clear_all_analyses()
-    return {"message": f"Cleared {count} past results.", "deleted_count": count}
+def clear_history(current_user: Optional[Dict[str, Any]] = Depends(get_optional_user)):
+    if not current_user:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Authentication required to delete history records."
+        )
+    if current_user["role"] == "patient":
+        # Only delete this patient's analyses
+        with database.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("DELETE FROM analyses WHERE patient_id = ?", (current_user["patient_id"],))
+            conn.commit()
+            count = cursor.rowcount
+        return {"message": f"Cleared {count} personal records.", "deleted_count": count}
+    elif current_user["role"] == "doctor":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Doctors are not authorized to bulk delete records."
+        )
+    else:
+        count = database.clear_all_analyses()
+        return {"message": f"Cleared {count} past results.", "deleted_count": count}
 
 
 @app.patch("/history/{analysis_id}/notes")
 def update_analysis_notes(
     analysis_id: int,
     notes: str = Form(""),
-    feedback: str = Form("")
+    feedback: str = Form(""),
+    current_user: Optional[Dict[str, Any]] = Depends(get_optional_user)
 ):
-    success = database.update_notes(analysis_id, notes, feedback)
-    if not success:
-        raise HTTPException(status_code=404, detail="Analysis not found.")
-    return {"message": "Notes saved successfully.", "id": analysis_id}
-
-
-@app.get("/history/{analysis_id}/report")
-def download_pdf_report(analysis_id: int):
     item = database.get_analysis_by_id(analysis_id)
     if not item:
         raise HTTPException(status_code=404, detail="Analysis not found.")
 
-    pdf_bytes = generate_pdf_report(item)
+    rec_pid = item.get("patient_id")
+    if rec_pid:
+        if not current_user:
+            raise HTTPException(status_code=401, detail="Authentication required to update notes.")
+        if current_user["role"] == "patient" and current_user.get("patient_id") != rec_pid:
+            raise HTTPException(status_code=403, detail="Forbidden: Cannot edit notes for another patient.")
+        if current_user["role"] == "doctor" and not database.check_doctor_patient_access(current_user["doctor_id"], rec_pid):
+            raise HTTPException(status_code=403, detail="Forbidden: Patient has not granted active consent.")
+
+    success = database.update_notes(analysis_id, notes, feedback)
+    return {"message": "Notes saved successfully.", "id": analysis_id}
+
+
+@app.get("/history/{analysis_id}/report")
+def download_pdf_report(
+    analysis_id: int,
+    current_user: Optional[Dict[str, Any]] = Depends(get_optional_user)
+):
+    item = database.get_analysis_by_id(analysis_id)
+    if not item:
+        raise HTTPException(status_code=404, detail="Analysis not found.")
+
+    rec_pid = item.get("patient_id")
+    if rec_pid:
+        if not current_user:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Authentication required to download patient reports."
+            )
+        if current_user["role"] == "patient":
+            if current_user.get("patient_id") != rec_pid:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Access denied: You can only download your own reports."
+                )
+        elif current_user["role"] == "doctor":
+            if not database.check_doctor_patient_access(current_user["doctor_id"], rec_pid):
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail=f"Access denied: Patient {rec_pid} has not granted active consent."
+                )
+
+    # Phase 5: Retrieve through access-controlled AES-256-GCM decryption
+    try:
+        pdf_bytes = security_crypto.retrieve_decrypted_artifact("report", analysis_id, current_user)
+    except FileNotFoundError:
+        # Not yet vaulted: generate, encrypt under AES-256-GCM and store in vault
+        pdf_bytes = generate_pdf_report(item)
+        security_crypto.store_encrypted_artifact(
+            artifact_type="report",
+            analysis_id=analysis_id,
+            plaintext=pdf_bytes,
+            patient_id=rec_pid
+        )
+    except PermissionError as pe:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(pe))
+    except security_crypto.CryptographicIntegrityError as cie:
+        raise HTTPException(
+            status_code=500,
+            detail=f"Cryptographic integrity error: Encrypted report corrupted or authentication tag mismatch ({cie})."
+        )
+
     filename = f"VoiceCheck_Report_{analysis_id}.pdf"
+
+    # Phase 4: Record report generation SHA-256 hash in cryptographic audit ledger
+    pdf_sha256 = ledger.compute_sha256(pdf_bytes)
+    ledger_actor = (
+        current_user.get("patient_id")
+        if (current_user and current_user.get("role") == "patient")
+        else (current_user.get("username", "ANONYMOUS") if current_user else "PUBLIC_LEGACY")
+    )
+    ledger.record_audit_event(
+        event_type="REPORT_GENERATED",
+        entity_id=f"ANALYSIS-{analysis_id}",
+        actor_id=ledger_actor,
+        payload_hash=pdf_sha256,
+        metadata={
+            "analysis_id": analysis_id,
+            "filename": filename,
+            "patient_id": rec_pid
+        }
+    )
+
     return Response(
         content=pdf_bytes,
         media_type="application/pdf",
@@ -642,6 +1318,524 @@ def batch_analyze(files: List[UploadFile] = File(...)):
         "cognitive_change_pattern_count": ad_count,
         "results": results
     }
+
+
+# ---------------------------------------------------------------------------
+# Pre-Security Fix: Admin-Only Doctor Verification
+# ---------------------------------------------------------------------------
+ADMIN_SECRET = os.environ.get("ADMIN_SECRET", "admin-dev-secret-change-in-prod")
+
+
+@app.post("/admin/doctors/{doctor_id}/verify")
+def admin_verify_doctor(
+    doctor_id: str,
+    x_admin_secret: Optional[str] = None,
+    current_user: Optional[Dict[str, Any]] = Depends(get_optional_user)
+):
+    """Admin-only endpoint to verify (activate) a doctor account.
+    Requires either: a valid admin JWT with role='admin', or the ADMIN_SECRET header.
+    """
+    import hmac as _hmac
+    import os as _os
+
+    # Accept either an admin-role JWT or a raw ADMIN_SECRET header
+    authorized = False
+    if current_user and current_user.get("role") == "admin":
+        authorized = True
+    if not authorized and x_admin_secret:
+        provided = x_admin_secret.encode()
+        expected = ADMIN_SECRET.encode()
+        authorized = _hmac.compare_digest(provided, expected)
+    if not authorized:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Admin authorization required to verify doctor accounts."
+        )
+
+    doc = database.get_doctor_profile_by_doctor_id(doctor_id)
+    if not doc:
+        raise HTTPException(status_code=404, detail=f"Doctor {doctor_id} not found.")
+
+    success = database.verify_doctor(doctor_id)
+
+    # Phase 4: Record doctor verification in cryptographic audit ledger
+    verify_payload_hash = ledger.compute_sha256(f"VERIFIED:{doctor_id}")
+    ledger.record_audit_event(
+        event_type="DOCTOR_VERIFIED",
+        entity_id=f"DOCTOR-{doctor_id}",
+        actor_id=current_user.get("username", "ADMIN") if current_user else "ADMIN",
+        payload_hash=verify_payload_hash,
+        metadata={"doctor_id": doctor_id, "is_verified": True}
+    )
+
+    return {
+        "message": f"Doctor {doctor_id} ({doc['full_name']}) has been verified.",
+        "doctor_id": doctor_id,
+        "is_verified": True
+    }
+
+
+# ---------------------------------------------------------------------------
+# Phase 3: Longitudinal Screening Comparison Endpoints
+# ---------------------------------------------------------------------------
+
+LONGITUDINAL_DISCLAIMER = (
+    "These screening results are experimental and cannot diagnose any medical condition. "
+    "Changes in acoustic speech metrics may reflect recording conditions, microphone type, "
+    "ambient noise, or speaker fatigue rather than cognitive changes. "
+    "Consult a qualified healthcare professional for medical evaluation."
+)
+
+LONGITUDINAL_METRICS = [
+    "f0_mean", "f0_std", "jitter_local", "shimmer_local", "hnr_mean",
+    "pause_duration_mean", "pause_ratio", "word_count", "ttr",
+    "filler_pct", "wpm", "cn_score", "ad_score"
+]
+
+
+def _extract_longitudinal_metrics(analysis: dict) -> dict:
+    """Extract the standard set of longitudinal comparison metrics from a saved analysis."""
+    features = analysis.get("features", {})
+    ling = features.get("_linguistic", {})
+    snr = analysis.get("session_metadata", {}).get("snr_db")
+    return {
+        "f0_mean": features.get("pitch_mean"),
+        "f0_std": features.get("pitch_std"),
+        "jitter_local": features.get("jitter_local"),
+        "shimmer_local": features.get("shimmer_local"),
+        "hnr_mean": features.get("hnr_mean"),
+        "pause_duration_mean": features.get("pause_duration_mean"),
+        "pause_ratio": features.get("pause_ratio"),
+        "word_count": ling.get("word_count"),
+        "ttr": ling.get("type_token_ratio"),
+        "filler_pct": ling.get("filler_percentage"),
+        "wpm": ling.get("words_per_minute"),
+        "cn_score": analysis.get("cn_score"),
+        "ad_score": analysis.get("ad_score"),
+        "snr_db": snr,
+    }
+
+
+def _build_session_summary(analysis: dict) -> dict:
+    """Build a compact session summary dict suitable for longitudinal responses."""
+    metrics = _extract_longitudinal_metrics(analysis)
+    return {
+        "id": analysis["id"],
+        "filename": analysis.get("filename", ""),
+        "created_at": analysis.get("created_at", ""),
+        "prediction": analysis.get("prediction", ""),
+        "cn_score": analysis.get("cn_score"),
+        "ad_score": analysis.get("ad_score"),
+        "quality_status": analysis.get("quality_status", ""),
+        "device_type": analysis.get("device_type", "Unspecified"),
+        "environment": analysis.get("environment", "Unspecified"),
+        "passage_task": analysis.get("passage_task", "Unspecified"),
+        "session_metadata": analysis.get("session_metadata", {}),
+        "metrics": metrics,
+    }
+
+
+def _compute_delta(val_a, val_b):
+    """Return (delta, delta_pct) or (None, None) when either value is missing."""
+    if val_a is None or val_b is None:
+        return None, None
+    try:
+        delta = round(float(val_b) - float(val_a), 6)
+        delta_pct = round((delta / float(val_a)) * 100, 2) if float(val_a) != 0 else None
+        return delta, delta_pct
+    except (TypeError, ValueError, ZeroDivisionError):
+        return None, None
+
+
+def _condition_warnings(session_a: dict, session_b: dict) -> List[str]:
+    """Return human-readable warnings when recording conditions changed between sessions."""
+    warnings = []
+    for field, label in [
+        ("environment", "Recording environment"),
+        ("device_type", "Recording device"),
+        ("passage_task", "Speech task / passage"),
+    ]:
+        a_val = session_a.get(field, "Unspecified")
+        b_val = session_b.get(field, "Unspecified")
+        if a_val and b_val and a_val != b_val and "Unspecified" not in (a_val, b_val):
+            warnings.append(f"{label} changed: '{a_val}' → '{b_val}'")
+
+    snr_a = session_a.get("metrics", {}).get("snr_db")
+    snr_b = session_b.get("metrics", {}).get("snr_db")
+    if snr_a is not None and snr_b is not None:
+        try:
+            if abs(float(snr_b) - float(snr_a)) > 5.0:
+                warnings.append(
+                    f"Signal-to-noise ratio changed by more than 5 dB "
+                    f"({snr_a:.1f} dB → {snr_b:.1f} dB). "
+                    "Acoustic differences may reflect recording conditions."
+                )
+        except (TypeError, ValueError):
+            pass
+
+    q_a = session_a.get("quality_status", "")
+    q_b = session_b.get("quality_status", "")
+    if q_a and q_b and q_a != q_b:
+        warnings.append(f"Audio quality status changed: '{q_a}' → '{q_b}'")
+
+    return warnings
+
+
+def _assert_longitudinal_access(patient_id: str, current_user: Optional[Dict[str, Any]]):
+    """Raise 401/403 if the caller is not allowed to access this patient's longitudinal data."""
+    if not current_user:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Authentication required to access longitudinal records."
+        )
+    if current_user["role"] == "patient":
+        if current_user.get("patient_id") != patient_id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="You can only access your own longitudinal records."
+            )
+    elif current_user["role"] == "doctor":
+        if not database.check_doctor_patient_access(current_user["doctor_id"], patient_id):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Access denied: Patient {patient_id} has not granted consent."
+            )
+    # admin role can pass through (future use)
+
+
+@app.get("/patients/{patient_id}/longitudinal")
+def get_longitudinal_sessions(
+    patient_id: str,
+    current_user: Optional[Dict[str, Any]] = Depends(get_optional_user)
+):
+    """Return all speech screening sessions for a patient in chronological order.
+    Access: authenticated patient (own records) OR doctor with active consent grant.
+    """
+    _assert_longitudinal_access(patient_id, current_user)
+
+    # Verify patient exists
+    patient_prof = database.get_patient_profile_by_patient_id(patient_id)
+    if not patient_prof:
+        raise HTTPException(status_code=404, detail=f"Patient {patient_id} not found.")
+
+    sessions_raw = database.get_patient_sessions_chronological(patient_id)
+    sessions = [_build_session_summary(s) for s in sessions_raw]
+
+    return {
+        "patient_id": patient_id,
+        "total_sessions": len(sessions),
+        "sessions": sessions,
+        "disclaimer": LONGITUDINAL_DISCLAIMER,
+    }
+
+
+@app.get("/patients/{patient_id}/compare")
+def compare_longitudinal_sessions(
+    patient_id: str,
+    session_ids: Optional[str] = Query(None, description="Comma-separated list of session IDs to compare"),
+    current_user: Optional[Dict[str, Any]] = Depends(get_optional_user)
+):
+    """Compare two or more screening sessions side-by-side with delta calculations.
+    Access: authenticated patient (own records) OR doctor with active consent grant.
+    Query param: session_ids=1,3,5 (comma-separated analysis IDs)
+    """
+    _assert_longitudinal_access(patient_id, current_user)
+
+    # Verify patient exists
+    patient_prof = database.get_patient_profile_by_patient_id(patient_id)
+    if not patient_prof:
+        raise HTTPException(status_code=404, detail=f"Patient {patient_id} not found.")
+
+    # Parse session IDs
+    if not session_ids:
+        raise HTTPException(
+            status_code=400,
+            detail="Please provide session_ids as a comma-separated list (e.g. ?session_ids=1,3)."
+        )
+    try:
+        id_list = [int(x.strip()) for x in session_ids.split(",") if x.strip()]
+    except ValueError:
+        raise HTTPException(status_code=400, detail="session_ids must be integers separated by commas.")
+
+    if len(id_list) < 2:
+        raise HTTPException(status_code=400, detail="Please provide at least 2 session IDs to compare.")
+
+    # Remove duplicates while preserving order
+    seen = set()
+    unique_ids = []
+    for sid in id_list:
+        if sid not in seen:
+            unique_ids.append(sid)
+            seen.add(sid)
+
+    sessions_raw = database.get_sessions_by_ids(unique_ids, patient_id)
+
+    if len(sessions_raw) < 2:
+        raise HTTPException(
+            status_code=404,
+            detail="Fewer than 2 valid sessions were found for the given IDs and patient."
+        )
+
+    sessions = [_build_session_summary(s) for s in sessions_raw]
+
+    # Build consecutive pairwise comparisons
+    comparisons = []
+    for i in range(len(sessions) - 1):
+        sess_a = sessions[i]
+        sess_b = sessions[i + 1]
+        metrics_a = sess_a["metrics"]
+        metrics_b = sess_b["metrics"]
+
+        metric_keys = [
+            "f0_mean", "f0_std", "jitter_local", "shimmer_local", "hnr_mean",
+            "pause_duration_mean", "pause_ratio", "word_count", "ttr",
+            "filler_pct", "wpm", "cn_score", "ad_score",
+        ]
+        metrics_comparison = {}
+        for key in metric_keys:
+            val_a = metrics_a.get(key)
+            val_b = metrics_b.get(key)
+            delta, delta_pct = _compute_delta(val_a, val_b)
+            metrics_comparison[key] = {
+                "session_a": val_a,
+                "session_b": val_b,
+                "delta": delta,
+                "delta_pct": delta_pct,
+            }
+
+        comparisons.append({
+            "session_a_id": sess_a["id"],
+            "session_b_id": sess_b["id"],
+            "session_a_date": sess_a["created_at"],
+            "session_b_date": sess_b["created_at"],
+            "metrics": metrics_comparison,
+            "condition_warnings": _condition_warnings(sess_a, sess_b),
+        })
+
+    return {
+        "patient_id": patient_id,
+        "total_sessions": len(sessions),
+        "sessions": sessions,
+        "comparisons": comparisons,
+        "disclaimer": LONGITUDINAL_DISCLAIMER,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Phase 4: Blockchain-Secured Audit Trail & Cryptographic Verification Endpoints
+# ---------------------------------------------------------------------------
+
+@app.get("/audit/ledger/integrity")
+def get_ledger_integrity(
+    current_user: Optional[Dict[str, Any]] = Depends(get_optional_user)
+):
+    """
+    Validates the entire cryptographic SHA-256 hash chain from Genesis block to head.
+    Returns whether any block has been modified, tampered with, or deleted.
+    """
+    if not current_user:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Authentication required to inspect ledger integrity."
+        )
+    return ledger.verify_ledger_chain()
+
+
+@app.get("/audit/trail")
+def get_audit_trail_endpoint(
+    entity_id: Optional[str] = None,
+    event_type: Optional[str] = None,
+    limit: int = 50,
+    current_user: Dict[str, Any] = Depends(get_current_user)
+):
+    """
+    Retrieve tamper-evident audit ledger entries with Role-Based Access Control.
+    - Patients: only view events tied to their own patient ID or their analyses.
+    - Doctors: view events for their own doctor ID and authorized patients.
+    - Admins: view complete system ledger.
+    """
+    role = current_user.get("role")
+    all_events = ledger.get_audit_trail(entity_id=entity_id, event_type=event_type, limit=limit * 2)
+
+    if role == "admin":
+        filtered = all_events[:limit]
+    elif role == "patient":
+        pid = current_user.get("patient_id")
+        pat_analyses = database.get_analyses(patient_id=pid)
+        pat_entity_ids = {f"ANALYSIS-{a['id']}" for a in pat_analyses}
+        filtered = []
+        for e in all_events:
+            ent = e.get("entity_id", "")
+            actor = e.get("actor_id", "")
+            if actor == pid or ent in pat_entity_ids or ent.startswith(f"ACCESS-{pid}-"):
+                filtered.append(e)
+            if len(filtered) >= limit:
+                break
+    elif role == "doctor":
+        did = current_user.get("doctor_id")
+        auth_patients = database.get_doctor_authorized_patients(did)
+        auth_pids = {p["patient_id"] for p in auth_patients}
+        auth_entity_ids = set()
+        for p in auth_pids:
+            for a in database.get_analyses(patient_id=p):
+                auth_entity_ids.add(f"ANALYSIS-{a['id']}")
+            auth_entity_ids.add(f"ACCESS-{p}-{did}")
+
+        filtered = []
+        for e in all_events:
+            ent = e.get("entity_id", "")
+            actor = e.get("actor_id", "")
+            if actor == did or ent in auth_entity_ids:
+                filtered.append(e)
+            if len(filtered) >= limit:
+                break
+    else:
+        filtered = []
+
+    return {
+        "total": len(filtered),
+        "user_role": role,
+        "channel_id": "cognitive-speech-channel",
+        "trail": filtered
+    }
+
+
+@app.post("/audit/verify-report/{analysis_id}")
+def verify_report_authenticity(
+    analysis_id: int,
+    file: Optional[UploadFile] = File(None),
+    current_user: Optional[Dict[str, Any]] = Depends(get_optional_user)
+):
+    """
+    Cryptographically verify whether a downloaded report PDF has been modified or tampered with.
+    Recalculates the SHA-256 digest of the provided file (or freshly generated report)
+    and verifies it against the immutable audit ledger block.
+    """
+    item = database.get_analysis_by_id(analysis_id)
+    if not item:
+        raise HTTPException(status_code=404, detail="Analysis not found.")
+
+    rec_pid = item.get("patient_id")
+    if rec_pid:
+        if not current_user:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Authentication required to verify patient reports."
+            )
+        if current_user["role"] == "patient" and current_user.get("patient_id") != rec_pid:
+            raise HTTPException(status_code=403, detail="Forbidden: You can only verify your own reports.")
+        if current_user["role"] == "doctor" and not database.check_doctor_patient_access(current_user["doctor_id"], rec_pid):
+            raise HTTPException(status_code=403, detail="Forbidden: Patient has not granted active consent.")
+
+    if file and file.filename:
+        file_bytes = read_upload_contents(file, MAX_FILE_SIZE)
+    else:
+        # Phase 5: Retrieve through access-controlled decryption from vault if present
+        try:
+            file_bytes = security_crypto.retrieve_decrypted_artifact("report", analysis_id, current_user)
+        except (FileNotFoundError, PermissionError):
+            file_bytes = generate_pdf_report(item)
+
+    verification = ledger.verify_report_integrity(analysis_id, file_bytes)
+    return verification
+
+
+@app.get("/audit/report/{analysis_id}/hash")
+def get_report_hash_info(
+    analysis_id: int,
+    current_user: Optional[Dict[str, Any]] = Depends(get_optional_user)
+):
+    """Retrieve recorded cryptographic hash and ledger block for a report."""
+    item = database.get_analysis_by_id(analysis_id)
+    if not item:
+        raise HTTPException(status_code=404, detail="Analysis not found.")
+
+    rec_pid = item.get("patient_id")
+    if rec_pid:
+        if not current_user:
+            raise HTTPException(status_code=401, detail="Authentication required.")
+        if current_user["role"] == "patient" and current_user.get("patient_id") != rec_pid:
+            raise HTTPException(status_code=403, detail="Forbidden.")
+        if current_user["role"] == "doctor" and not database.check_doctor_patient_access(current_user["doctor_id"], rec_pid):
+            raise HTTPException(status_code=403, detail="Forbidden.")
+
+    entity_id = f"ANALYSIS-{analysis_id}"
+    events = ledger.get_audit_trail(entity_id=entity_id, limit=10)
+    report_events = [e for e in events if e["event_type"] in ("REPORT_GENERATED", "DOCTOR_REPORT_ACCESSED")]
+
+    if not report_events:
+        pdf_bytes = generate_pdf_report(item)
+        pdf_sha256 = ledger.compute_sha256(pdf_bytes)
+        recorded_event = ledger.record_audit_event(
+            event_type="REPORT_GENERATED",
+            entity_id=entity_id,
+            actor_id=rec_pid or (current_user.get("username", "SYSTEM") if current_user else "SYSTEM"),
+            payload_hash=pdf_sha256,
+            metadata={"analysis_id": analysis_id, "source": "on_demand_hash"}
+        )
+        return {
+            "analysis_id": analysis_id,
+            "has_record": True,
+            "payload_hash": pdf_sha256,
+            "block_index": recorded_event["block_index"],
+            "block_hash": recorded_event["block_hash"],
+            "fabric_tx_id": recorded_event["fabric_tx_id"],
+            "timestamp": recorded_event["timestamp"]
+        }
+
+    latest_report_event = report_events[0]
+    return {
+        "analysis_id": analysis_id,
+        "has_record": True,
+        "payload_hash": latest_report_event["payload_hash"],
+        "block_index": latest_report_event["block_index"],
+        "block_hash": latest_report_event["block_hash"],
+        "fabric_tx_id": latest_report_event["fabric_tx_id"],
+        "timestamp": latest_report_event["timestamp"]
+    }
+
+
+# ---------------------------------------------------------------------------
+# Phase 5: AES-256-GCM Encrypted Storage & Key Management Endpoints
+# ---------------------------------------------------------------------------
+
+@app.get("/vault/status")
+def get_vault_status_endpoint(
+    current_user: Optional[Dict[str, Any]] = Depends(get_optional_user)
+):
+    """
+    Returns cryptographic storage status: algorithm (AES-256-GCM), key management source,
+    total encrypted audio and reports, and migration coverage.
+    Keys are strictly protected and never returned in this response.
+    """
+    return security_crypto.get_vault_summary()
+
+
+@app.post("/vault/migrate")
+def migrate_vault_endpoint(
+    x_admin_secret: Optional[str] = None,
+    current_user: Optional[Dict[str, Any]] = Depends(get_optional_user)
+):
+    """
+    Admin-only migration endpoint to retroactively encrypt existing legacy reports
+    with AES-256-GCM and register them in the tamper-evident audit ledger.
+    """
+    import hmac as _hmac
+    authorized = False
+    if current_user and current_user.get("role") == "admin":
+        authorized = True
+    if not authorized and x_admin_secret:
+        provided = x_admin_secret.encode()
+        expected = ADMIN_SECRET.encode()
+        authorized = _hmac.compare_digest(provided, expected)
+    if not authorized:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Admin authorization required to run vault migration."
+        )
+
+    res = security_crypto.migrate_existing_analyses_to_vault()
+    return res
 
 
 # Serve frontend directly when running as a web service

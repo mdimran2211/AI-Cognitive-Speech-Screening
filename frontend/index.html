@@ -41,6 +41,16 @@
                 </a>
             </nav>
 
+            <div class="nav-label">CLINICAL PORTAL (PHASE 2)</div>
+            <nav class="nav-menu">
+                <a class="nav-item" href="#patient" data-tab="patient" id="tabNavPatient">
+                    <span class="nav-icon" aria-hidden="true">👤</span> Patient Portal
+                </a>
+                <a class="nav-item" href="#doctor" data-tab="doctor" id="tabNavDoctor">
+                    <span class="nav-icon" aria-hidden="true">🩺</span> Doctor Dashboard
+                </a>
+            </nav>
+
             <div class="nav-label">RESEARCH &amp; TOOLS</div>
             <nav class="nav-menu">
                 <a class="nav-item" href="#model-eval" data-tab="model-eval" id="tabNavEval">
@@ -79,6 +89,11 @@
                     <span class="breadcrumb-current" id="breadcrumbPage">Check a Voice Recording</span>
                 </div>
                 <div class="topbar-right">
+                    <div class="user-auth-badge" id="userAuthBadge">
+                        <span id="userStatusText">Guest Mode</span>
+                        <button type="button" class="btn-auth-action" id="openAuthModalBtn">Log In / Register</button>
+                        <button type="button" class="btn-auth-logout hidden" id="logoutBtn">Log Out</button>
+                    </div>
                     <span class="live-dot" aria-hidden="true"></span>
                     <span id="topbarModeLabel">AI Speech Screening</span>
                 </div>
@@ -174,6 +189,52 @@
                             <!-- Status / Error Notification -->
                             <div class="form-error hidden" id="formError" role="alert"></div>
 
+                            <!-- Recording Metadata & Task Context (Phase 1) -->
+                            <div class="metadata-input-card">
+                                <div class="meta-section-header">
+                                    <span class="meta-header-icon">📋</span>
+                                    <strong>Recording Context &amp; Metadata (Phase 1)</strong>
+                                </div>
+                                <div class="metadata-form-grid">
+                                    <div class="meta-input-group">
+                                        <label for="metaDeviceType">Recording Device</label>
+                                        <select id="metaDeviceType" class="meta-field-select">
+                                            <option value="Built-in Laptop Microphone">Built-in Laptop Microphone</option>
+                                            <option value="Headset Microphone">Headset Microphone</option>
+                                            <option value="External USB Microphone">External USB Microphone</option>
+                                            <option value="Smartphone Microphone">Smartphone Microphone</option>
+                                            <option value="Studio Condenser Mic">Studio Condenser Mic</option>
+                                            <option value="Other / Unspecified" selected>Other / Unspecified</option>
+                                        </select>
+                                    </div>
+                                    <div class="meta-input-group">
+                                        <label for="metaEnvironment">Environment</label>
+                                        <select id="metaEnvironment" class="meta-field-select">
+                                            <option value="Quiet Room" selected>Quiet Room (Recommended)</option>
+                                            <option value="Home / Living Area">Home / Living Area</option>
+                                            <option value="Clinical Office">Clinical Office</option>
+                                            <option value="Clinic Examination Room">Clinic Examination Room</option>
+                                            <option value="Outdoor / Public Area">Outdoor / Public Area</option>
+                                            <option value="Other">Other</option>
+                                        </select>
+                                    </div>
+                                    <div class="meta-input-group">
+                                        <label for="metaPassageTask">Speech Task</label>
+                                        <select id="metaPassageTask" class="meta-field-select">
+                                            <option value="Cookie Theft Picture Description" selected>Cookie Theft Picture Description</option>
+                                            <option value="Grandfather Passage">Grandfather Passage</option>
+                                            <option value="Free Speech Description">Free Speech Description</option>
+                                            <option value="Sustained Vowel /a/">Sustained Vowel /a/</option>
+                                            <option value="Custom Reading Task">Custom Reading Task</option>
+                                        </select>
+                                    </div>
+                                    <div class="meta-input-group">
+                                        <label for="metaNotes">Session Notes</label>
+                                        <input type="text" id="metaNotes" class="meta-field-text" placeholder="e.g., Morning check, seated">
+                                    </div>
+                                </div>
+                            </div>
+
                             <!-- Action Button -->
                             <button type="button" class="analyze-button" id="analyzeButton" disabled>
                                 <span class="button-icon" id="buttonIcon" aria-hidden="true">▶</span>
@@ -268,6 +329,18 @@
                                         <span class="detail-label">Audible Pauses</span>
                                         <strong id="pauseCountText">—</strong>
                                     </div>
+                                </div>
+
+                                <!-- Recording Context & Metadata Card (Phase 1) -->
+                                <div class="metadata-display-card hidden" id="metadataDisplayCard">
+                                    <div class="meta-display-heading">Session &amp; Recording Context (Phase 1)</div>
+                                    <div class="meta-display-grid">
+                                        <div class="meta-badge-item"><span>🎙️</span> <strong>Device:</strong> <span id="metaDispDevice">—</span></div>
+                                        <div class="meta-badge-item"><span>🏢</span> <strong>Environment:</strong> <span id="metaDispEnv">—</span></div>
+                                        <div class="meta-badge-item"><span>📜</span> <strong>Task:</strong> <span id="metaDispTask">—</span></div>
+                                        <div class="meta-badge-item"><span>🔊</span> <strong>Measured SNR:</strong> <span id="metaDispSnr">—</span></div>
+                                    </div>
+                                    <div class="meta-notes-display hidden" id="metaNotesDisplay"><strong>Session Notes:</strong> <span id="metaDispNotes"></span></div>
                                 </div>
 
                                 <!-- Extended Acoustic Biomarker Cards -->
@@ -631,21 +704,147 @@
                             </table>
                         </div>
                     </div>
+
+                    <!-- PHASE 4: CRYPTOGRAPHIC INTEGRITY VERIFIER & LEDGER STATUS -->
+                    <div class="panel" style="margin-top: 22px;" id="reportVerifierPanel">
+                        <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 14px;">
+                            <div>
+                                <span class="portal-badge" style="background: rgba(16,185,129,0.15); color: #34d399; border: 1px solid rgba(16,185,129,0.3); padding: 3px 8px; border-radius: 4px; font-size: 0.75rem; font-weight: 600;">PHASE 4 BLOCKCHAIN LEDGER</span>
+                                <h3 style="margin-top: 6px; font-size: 1.1rem;">Cryptographic Report Integrity Verifier</h3>
+                                <p style="font-size: 0.85rem; color: #8ea3b9; margin: 4px 0 0 0;">Upload or select any PDF report to verify its SHA-256 hash against the tamper-evident hash chain.</p>
+                            </div>
+                            <div style="display: flex; gap: 8px; align-items: center;">
+                                <span id="ledgerIntegrityBadge" class="delta-badge neutral" style="font-size: 0.82rem; padding: 4px 10px;">Checking ledger...</span>
+                                <button type="button" class="btn-small secondary" id="checkLedgerIntegrityBtn" style="font-size: 0.8rem;">Verify Chain Integrity</button>
+                            </div>
+                        </div>
+
+                        <div style="display: flex; gap: 14px; flex-wrap: wrap; align-items: flex-end; background: rgba(15,23,42,0.5); padding: 14px; border-radius: 8px; border: 1px solid #24354a;">
+                            <div style="flex: 1; min-width: 220px;">
+                                <label for="verifyReportInput" style="display: block; font-size: 0.82rem; color: #94a3b8; margin-bottom: 6px;">Select Report PDF to Verify:</label>
+                                <input type="file" id="verifyReportInput" accept=".pdf" class="form-input" style="padding: 6px; font-size: 0.85rem;">
+                            </div>
+                            <div style="width: 140px;">
+                                <label for="verifyAnalysisIdInput" style="display: block; font-size: 0.82rem; color: #94a3b8; margin-bottom: 6px;">Analysis ID #:</label>
+                                <input type="number" id="verifyAnalysisIdInput" placeholder="e.g. 1" class="form-input" style="padding: 6px; font-size: 0.85rem;">
+                            </div>
+                            <button type="button" class="btn-action primary" id="runReportVerifyBtn" style="padding: 8px 18px; font-size: 0.85rem;">Verify File Integrity &rarr;</button>
+                        </div>
+
+                        <!-- Verification Result Card -->
+                        <div id="verifyResultCard" class="hidden" style="margin-top: 14px; padding: 14px 18px; border-radius: 8px;"></div>
+                    </div>
                 </section>
             </div>
 
             <!-- TAB 5: COMPARE TWO RESULTS -->
             <div class="tab-pane hidden" id="pane-compare">
                 <section class="page-heading">
-                    <div class="eyebrow">COMPARISON TOOL</div>
-                    <h1>Compare Two <span>Voice Checks.</span></h1>
+                    <div class="eyebrow">LONGITUDINAL COMPARISON &amp; TRENDS (PHASE 3)</div>
+                    <h1>Longitudinal Speech <span>Comparison &amp; Analytics.</span></h1>
                     <p class="lead-text">
-                        Select two past recordings to compare their voice details side by side. Variations between sessions reflect acoustic features, not a medical confirmation.
+                        Compare acoustic biomarkers, pause metrics, and linguistic features across sequential speech screenings. Variations reflect experimental acoustic characteristics, not a medical confirmation.
                     </p>
                 </section>
 
                 <section class="tab-card-container">
-                    <div class="panel compare-selector-panel">
+                    <!-- Phase 3 Longitudinal Patient Comparison Panel -->
+                    <div class="panel" id="longitudinalHeaderPanel" style="margin-bottom: 20px;">
+                        <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px;">
+                            <div>
+                                <span class="portal-badge" style="background: rgba(59,130,246,0.15); color: #60a5fa; border: 1px solid rgba(59,130,246,0.3); padding: 3px 8px; border-radius: 4px; font-size: 0.75rem; font-weight: 600;">PHASE 3 LONGITUDINAL</span>
+                                <h3 style="margin-top: 6px; font-size: 1.15rem;" id="longitudinalPatientTitle">Patient Longitudinal Speech Comparison</h3>
+                                <p style="font-size: 0.85rem; color: #8ea3b9; margin: 4px 0 0 0;" id="longitudinalPatientSubtitle">Track voice dynamics, pause ratios, and speech rate across sequential screening sessions.</p>
+                            </div>
+                            <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;" id="longitudinalPatientSelectorGroup">
+                                <label for="longitudinalPatientSelect" style="font-size: 0.8rem; color: #8ea3b9;">Patient:</label>
+                                <select id="longitudinalPatientSelect" class="form-select" style="min-width: 180px; padding: 6px 10px; font-size: 0.85rem;"></select>
+                                <button type="button" class="btn-action primary" id="loadLongitudinalBtn" style="padding: 6px 14px; font-size: 0.85rem;">Load Sessions</button>
+                            </div>
+                        </div>
+
+                        <!-- Session Checklist -->
+                        <div id="longitudinalSessionPicker" style="margin-top: 16px; padding-top: 14px; border-top: 1px solid #24354a;" class="hidden">
+                            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; flex-wrap: wrap; gap: 8px;">
+                                <span style="font-size: 0.85rem; font-weight: 600; color: #cbd5e1;">Select Sessions to Compare (2 or more):</span>
+                                <button type="button" class="btn-action primary" id="runLongitudinalCompareBtn" style="padding: 6px 16px; font-size: 0.85rem;">Compare Selected Sessions &rarr;</button>
+                            </div>
+                            <div id="longitudinalSessionList" class="longitudinal-session-list" style="display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 10px;"></div>
+                        </div>
+                    </div>
+
+                    <!-- Condition Differences Warning Banner -->
+                    <div id="conditionWarningsBanner" class="panel hidden" style="background: rgba(245,158,11,0.12); border: 1px solid rgba(245,158,11,0.35); color: #fde68a; padding: 14px 18px; margin-bottom: 20px; border-radius: 8px;">
+                        <div style="display: flex; gap: 10px; align-items: flex-start;">
+                            <span style="font-size: 1.25rem;">&#x26A0;&#xFE0F;</span>
+                            <div>
+                                <strong style="color: #fbbf24; font-size: 0.92rem;">Recording Condition Variances Detected:</strong>
+                                <ul id="conditionWarningsList" style="margin: 6px 0 0 16px; padding: 0; font-size: 0.85rem; line-height: 1.5; color: #fef3c7;"></ul>
+                                <small style="display: block; margin-top: 6px; color: #fcd34d; font-size: 0.78rem;">Note: Changes in background noise, device type, or speech task can alter acoustic metrics independently of cognitive state.</small>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Longitudinal Multi-Session Comparison Results -->
+                    <div id="longitudinalResultsSection" class="hidden">
+                        <!-- Delta Summary Table -->
+                        <div class="panel" style="margin-bottom: 22px;">
+                            <h3 style="font-size: 1.1rem; margin-bottom: 12px; display: flex; align-items: center; gap: 8px;">
+                                <span>&#x1F4CA;</span> Longitudinal Acoustic &amp; Linguistic Deltas
+                            </h3>
+                            <div class="table-responsive">
+                                <table class="data-table" id="longitudinalDeltaTable">
+                                    <thead>
+                                        <tr>
+                                            <th>Metric / Feature</th>
+                                            <th>Baseline Session</th>
+                                            <th>Follow-Up Session</th>
+                                            <th>Absolute Delta (&Delta;)</th>
+                                            <th>Percentage Change</th>
+                                            <th>Contextual Note</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody id="longitudinalDeltaTableBody"></tbody>
+                                </table>
+                            </div>
+                        </div>
+
+                        <!-- Trend Visualizations (Canvas line charts) -->
+                        <div class="panel" style="margin-bottom: 22px;">
+                            <h3 style="font-size: 1.1rem; margin-bottom: 14px; display: flex; align-items: center; gap: 8px;">
+                                <span>&#x1F4C8;</span> Longitudinal Speech Trajectory Charts
+                            </h3>
+                            <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px;">
+                                <div class="trend-chart-card panel" style="padding: 12px; background: rgba(15,23,42,0.6);">
+                                    <h4 style="font-size: 0.88rem; color: #94a3b8; margin-bottom: 8px;">Pitch Trend: Fundamental Frequency (F0 Mean Hz)</h4>
+                                    <canvas id="chartF0" width="360" height="180" style="width: 100%; height: 180px;"></canvas>
+                                </div>
+                                <div class="trend-chart-card panel" style="padding: 12px; background: rgba(15,23,42,0.6);">
+                                    <h4 style="font-size: 0.88rem; color: #94a3b8; margin-bottom: 8px;">Vocal Stability Trend (Jitter Local &amp; HNR dB)</h4>
+                                    <canvas id="chartStability" width="360" height="180" style="width: 100%; height: 180px;"></canvas>
+                                </div>
+                                <div class="trend-chart-card panel" style="padding: 12px; background: rgba(15,23,42,0.6);">
+                                    <h4 style="font-size: 0.88rem; color: #94a3b8; margin-bottom: 8px;">Speech Fluency (Pause Duration &amp; Pause Ratio)</h4>
+                                    <canvas id="chartPauses" width="360" height="180" style="width: 100%; height: 180px;"></canvas>
+                                </div>
+                                <div class="trend-chart-card panel" style="padding: 12px; background: rgba(15,23,42,0.6);">
+                                    <h4 style="font-size: 0.88rem; color: #94a3b8; margin-bottom: 8px;">Linguistic Pace &amp; Vocabulary (WPM &amp; TTR)</h4>
+                                    <canvas id="chartLinguistic" width="360" height="180" style="width: 100%; height: 180px;"></canvas>
+                                </div>
+                            </div>
+                        </div>
+
+                        <!-- Longitudinal Safety Disclaimer -->
+                        <div class="panel" style="background: rgba(30,41,59,0.5); border-left: 3px solid #3b82f6; padding: 14px 18px; margin-bottom: 22px;">
+                            <div style="font-size: 0.85rem; color: #94a3b8; line-height: 1.5;" id="longitudinalDisclaimerText">
+                                <strong>Research &amp; Longitudinal Monitoring Notice:</strong> These longitudinal comparisons are part of an experimental speech screening research prototype. Acoustic metric changes do not establish cognitive impairment progression or stability.
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Direct Two-Recording Comparison (Ad-Hoc / Legacy) -->
+                    <div class="panel compare-selector-panel" id="legacyComparePanel">
+                        <h4 style="font-size: 0.95rem; margin-bottom: 12px; color: #cbd5e1;">Ad-Hoc Two-Recording Comparison</h4>
                         <div class="compare-selectors-row">
                             <div class="form-group">
                                 <label for="compareSelectA">Select First Recording (A):</label>
@@ -937,6 +1136,10 @@
                                 <span class="sys-label">SQLite Local Database:</span>
                                 <strong id="sysDbStatus">Active (outputs/analysis_history.db)</strong>
                             </div>
+                            <div class="system-item">
+                                <span class="sys-label">Encrypted Storage Vault:</span>
+                                <strong id="sysVaultStatus" class="text-green">AES-256-GCM Authenticated Storage</strong>
+                            </div>
                         </div>
                     </div>
                 </section>
@@ -976,6 +1179,345 @@
                         </div>
                     </div>
                 </section>
+            </div>
+
+            <!-- TAB 11: PATIENT PORTAL (PHASE 2) -->
+            <div class="tab-pane hidden" id="pane-patient">
+                <section class="page-heading">
+                    <div class="eyebrow">PATIENT CLINICAL PORTAL (PHASE 2)</div>
+                    <h1>My Profile &amp; <span>Doctor Access Consent.</span></h1>
+                    <p class="lead-text">
+                        Manage your patient profile, view your personal screening history, and securely grant or revoke doctor viewing permissions.
+                    </p>
+                </section>
+
+                <section class="tab-card-container">
+                    <!-- Patient Profile Banner -->
+                    <div class="portal-profile-banner" id="patientProfileBanner">
+                        <div>
+                            <h2 id="patientDisplayName">Patient Account</h2>
+                            <div style="margin-top: 6px; display: flex; gap: 10px; align-items: center;">
+                                <span class="portal-id-badge" id="patientDisplayId">PAT-PENDING</span>
+                                <span class="portal-status-pill granted" id="patientRoleBadge">Patient Role</span>
+                            </div>
+                            <div id="patientProfileDetails" style="margin-top: 10px; font-size: 0.85rem; color: #cbd5e1; line-height: 1.6;">
+                                <!-- Populated dynamically -->
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Doctor Access Management Section -->
+                    <div class="panel" style="margin-bottom: 24px;">
+                        <div class="section-heading">
+                            <span class="heading-icon" aria-hidden="true">🤝</span>
+                            <div>
+                                <h2>Patient-Controlled Doctor Access Grants</h2>
+                                <p>Doctors can only review your screening results if you explicitly grant them permission. You can revoke access at any time.</p>
+                            </div>
+                        </div>
+
+                        <!-- Active Grants Table -->
+                        <div style="margin: 16px 0;">
+                            <h3 style="font-size: 0.95rem; margin-bottom: 8px; color: #93c5fd;">Active &amp; Past Doctor Permissions:</h3>
+                            <div class="table-responsive">
+                                <table class="data-table" id="patientGrantsTable">
+                                    <thead>
+                                        <tr>
+                                            <th>Doctor Name</th>
+                                            <th>Doctor ID</th>
+                                            <th>Specialization</th>
+                                            <th>Granted On</th>
+                                            <th>Status</th>
+                                            <th>Action</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody id="patientGrantsTableBody">
+                                        <tr><td colspan="6" class="text-center">Loading access permissions...</td></tr>
+                                    </tbody>
+                                </table>
+                            </div>
+                        </div>
+
+                        <!-- Grant Access Form -->
+                        <div class="metadata-input-card" style="margin-top: 20px;">
+                            <div class="meta-section-header">
+                                <span class="meta-header-icon">➕</span>
+                                <strong>Grant Access to a Verified Doctor</strong>
+                            </div>
+                            <div class="metadata-form-grid">
+                                <div class="meta-input-group">
+                                    <label for="selectDoctorToGrant">Select Doctor</label>
+                                    <select id="selectDoctorToGrant" class="meta-field-select">
+                                        <option value="">Loading doctors...</option>
+                                    </select>
+                                </div>
+                                <div class="meta-input-group">
+                                    <label for="grantConsentNotes">Consent Purpose / Notes</label>
+                                    <input type="text" id="grantConsentNotes" class="meta-field-text" placeholder="e.g., Annual cognitive health monitoring">
+                                </div>
+                            </div>
+                            <button type="button" class="btn-portal-small grant" id="submitGrantAccessBtn" style="margin-top: 12px; padding: 10px 18px;">
+                                Grant Consent to Doctor
+                            </button>
+                            <span id="grantStatusMessage" style="margin-left: 12px; font-size: 0.85rem;"></span>
+                        </div>
+                    </div>
+
+                    <!-- Personal Screening History -->
+                    <div class="panel">
+                        <div class="section-heading">
+                            <span class="heading-icon" aria-hidden="true">📋</span>
+                            <div>
+                                <h2>My Speech Screenings History</h2>
+                                <p>Screenings associated with your patient account.</p>
+                            </div>
+                        </div>
+                        <div class="table-responsive">
+                            <table class="data-table" id="patientHistoryTable">
+                                <thead>
+                                    <tr>
+                                        <th>Date &amp; Time</th>
+                                        <th>Recording Task</th>
+                                        <th>Device &amp; Environment</th>
+                                        <th>Pattern Score</th>
+                                        <th>Quality</th>
+                                        <th>Report</th>
+                                    </tr>
+                                </thead>
+                                <tbody id="patientHistoryTableBody">
+                                    <tr><td colspan="6" class="text-center">Loading personal screenings...</td></tr>
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
+
+                    <!-- PHASE 4: PATIENT CRYPTOGRAPHIC AUDIT TRAIL -->
+                    <div class="panel" style="margin-top: 22px;">
+                        <div class="section-heading">
+                            <span class="heading-icon" aria-hidden="true">&#x1F510;</span>
+                            <div>
+                                <h2>Patient Audit Trail &amp; Cryptographic Log</h2>
+                                <p>Tamper-evident, hash-linked log of screening generations, doctor access grants, and consent revocations</p>
+                            </div>
+                        </div>
+                        <div class="table-responsive">
+                            <table class="data-table" id="patientAuditTrailTable">
+                                <thead>
+                                    <tr>
+                                        <th>Block #</th>
+                                        <th>Timestamp</th>
+                                        <th>Event Type</th>
+                                        <th>Entity Reference</th>
+                                        <th>SHA-256 Payload Hash</th>
+                                        <th>Fabric Tx ID</th>
+                                    </tr>
+                                </thead>
+                                <tbody id="patientAuditTrailTableBody">
+                                    <tr><td colspan="6" class="text-center">Loading cryptographic audit trail...</td></tr>
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
+                </section>
+            </div>
+
+            <!-- TAB 12: DOCTOR DASHBOARD (PHASE 2) -->
+            <div class="tab-pane hidden" id="pane-doctor">
+                <section class="page-heading">
+                    <div class="eyebrow">CLINICAL DASHBOARD (PHASE 2)</div>
+                    <h1>Doctor Workspace &amp; <span>Authorized Patient Records.</span></h1>
+                    <p class="lead-text">
+                        Review acoustic biomarkers, speech patterns, and clinical reports for patients who have granted your account viewing consent.
+                    </p>
+                </section>
+
+                <section class="tab-card-container">
+                    <!-- Doctor Profile Banner -->
+                    <div class="portal-profile-banner" id="doctorProfileBanner">
+                        <div>
+                            <h2 id="doctorDisplayName">Doctor Account</h2>
+                            <div style="margin-top: 6px; display: flex; gap: 10px; align-items: center;">
+                                <span class="portal-id-badge" id="doctorDisplayId">DOC-PENDING</span>
+                                <span class="portal-status-pill granted" id="doctorVerifiedBadge">Verified Clinician</span>
+                            </div>
+                            <div id="doctorProfileDetails" style="margin-top: 10px; font-size: 0.85rem; color: #cbd5e1; line-height: 1.6;">
+                                <!-- Populated dynamically -->
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Authorized Patients Table -->
+                    <div class="panel" style="margin-bottom: 24px;">
+                        <div class="section-heading">
+                            <span class="heading-icon" aria-hidden="true">👥</span>
+                            <div>
+                                <h2>Authorized Patients Under Care</h2>
+                                <p>Only patients who have granted active consent are listed below. Access is automatically enforced by backend Role-Based Access Control.</p>
+                            </div>
+                        </div>
+                        <div class="table-responsive">
+                            <table class="data-table" id="doctorPatientsTable">
+                                <thead>
+                                    <tr>
+                                        <th>Patient ID</th>
+                                        <th>Patient Name</th>
+                                        <th>Date of Birth</th>
+                                        <th>Total Screenings</th>
+                                        <th>Consent Granted On</th>
+                                        <th>Action</th>
+                                    </tr>
+                                </thead>
+                                <tbody id="doctorPatientsTableBody">
+                                    <tr><td colspan="6" class="text-center">Loading authorized patients...</td></tr>
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
+
+                    <!-- Selected Patient Detailed Screening Review -->
+                    <div class="panel hidden" id="doctorPatientReviewSection">
+                        <div class="section-heading">
+                            <span class="heading-icon" aria-hidden="true">🔍</span>
+                            <div>
+                                <h2 id="doctorSelectedPatientTitle">Patient Screening Review</h2>
+                                <p id="doctorSelectedPatientSubtitle">Detailed acoustic biomarkers and speech metrics</p>
+                            </div>
+                        </div>
+                        <div class="table-responsive">
+                            <table class="data-table" id="doctorPatientScreeningsTable">
+                                <thead>
+                                    <tr>
+                                        <th>Date</th>
+                                        <th>Task</th>
+                                        <th>Device / Environment</th>
+                                        <th>AI Prediction</th>
+                                        <th>Quality</th>
+                                        <th>Clinical Actions</th>
+                                    </tr>
+                                </thead>
+                                <tbody id="doctorPatientScreeningsTableBody">
+                                    <!-- Populated on click -->
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
+
+                    <!-- PHASE 4: CLINICIAN AUDIT & ACCESS LOG -->
+                    <div class="panel" style="margin-top: 22px;">
+                        <div class="section-heading">
+                            <span class="heading-icon" aria-hidden="true">&#x1F510;</span>
+                            <div>
+                                <h2>Clinician Cryptographic Access &amp; Audit Log</h2>
+                                <p>Immutable ledger of authorized patient record accesses and clinical report downloads</p>
+                            </div>
+                        </div>
+                        <div class="table-responsive">
+                            <table class="data-table" id="doctorAuditTrailTable">
+                                <thead>
+                                    <tr>
+                                        <th>Block #</th>
+                                        <th>Timestamp</th>
+                                        <th>Event Type</th>
+                                        <th>Entity Reference</th>
+                                        <th>SHA-256 Payload Hash</th>
+                                        <th>Fabric Tx ID</th>
+                                    </tr>
+                                </thead>
+                                <tbody id="doctorAuditTrailTableBody">
+                                    <tr><td colspan="6" class="text-center">Loading clinician audit log...</td></tr>
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
+                </section>
+            </div>
+
+            <!-- Authentication Modal (Phase 2) -->
+            <div class="modal-backdrop hidden" id="authModal">
+                <div class="modal-container">
+                    <button type="button" class="modal-close-btn" id="closeAuthModalBtn" aria-label="Close">&times;</button>
+                    
+                    <div class="modal-tabs">
+                        <button type="button" class="modal-tab-btn active" id="authTabLoginBtn">Sign In</button>
+                        <button type="button" class="modal-tab-btn" id="authTabRegisterBtn">Create Account</button>
+                    </div>
+
+                    <div class="auth-msg-banner hidden" id="authMsgBanner"></div>
+
+                    <!-- Sign In Form -->
+                    <form id="loginForm">
+                        <div class="auth-form-group">
+                            <label for="loginUsername">Username</label>
+                            <input type="text" id="loginUsername" class="auth-input" required autocomplete="username" placeholder="e.g., alicesmith or drhouse">
+                        </div>
+                        <div class="auth-form-group">
+                            <label for="loginPassword">Password</label>
+                            <input type="password" id="loginPassword" class="auth-input" required autocomplete="current-password" placeholder="Enter password">
+                        </div>
+                        <button type="submit" class="btn-auth-submit" id="submitLoginBtn">Sign In</button>
+                    </form>
+
+                    <!-- Create Account Form -->
+                    <form id="registerForm" class="hidden">
+                        <div class="auth-form-group">
+                            <label>Account Role</label>
+                            <div class="auth-role-toggle">
+                                <div class="auth-role-option active" id="roleOptionPatient" data-role="patient">
+                                    <span>👤</span> Patient
+                                </div>
+                                <div class="auth-role-option" id="roleOptionDoctor" data-role="doctor">
+                                    <span>🩺</span> Doctor
+                                </div>
+                            </div>
+                        </div>
+                        <div class="auth-form-group">
+                            <label for="regUsername">Username</label>
+                            <input type="text" id="regUsername" class="auth-input" required placeholder="Choose a username (min 3 chars)">
+                        </div>
+                        <div class="auth-form-group">
+                            <label for="regEmail">Email Address</label>
+                            <input type="email" id="regEmail" class="auth-input" required placeholder="name@example.com">
+                        </div>
+                        <div class="auth-form-group">
+                            <label for="regPassword">Password</label>
+                            <input type="password" id="regPassword" class="auth-input" required placeholder="Min 6 characters">
+                        </div>
+                        <div class="auth-form-group">
+                            <label for="regFullName">Full Name</label>
+                            <input type="text" id="regFullName" class="auth-input" required placeholder="e.g., Alice Smith or Dr. Gregory House">
+                        </div>
+
+                        <!-- Patient-specific fields -->
+                        <div id="patientExtraFields">
+                            <div class="auth-form-group">
+                                <label for="regDob">Date of Birth (Optional)</label>
+                                <input type="date" id="regDob" class="auth-input">
+                            </div>
+                            <div class="auth-form-group">
+                                <label for="regEmergency">Emergency Contact (Optional)</label>
+                                <input type="text" id="regEmergency" class="auth-input" placeholder="e.g., Bob Smith (Son) 555-0199">
+                            </div>
+                        </div>
+
+                        <!-- Doctor-specific fields -->
+                        <div id="doctorExtraFields" class="hidden">
+                            <div class="auth-form-group">
+                                <label for="regLicense">Medical License Number</label>
+                                <input type="text" id="regLicense" class="auth-input" placeholder="e.g., MED-12345678">
+                            </div>
+                            <div class="auth-form-group">
+                                <label for="regSpecialization">Clinical Specialization</label>
+                                <input type="text" id="regSpecialization" class="auth-input" value="Neurology / Cognitive Assessment">
+                            </div>
+                            <div class="auth-form-group">
+                                <label for="regHospital">Hospital / Clinic Affiliation</label>
+                                <input type="text" id="regHospital" class="auth-input" placeholder="e.g., University Memory Care Center">
+                            </div>
+                        </div>
+
+                        <button type="submit" class="btn-auth-submit" id="submitRegisterBtn">Create Account &amp; Sign In</button>
+                    </form>
+                </div>
             </div>
 
             <!-- Page Footer -->

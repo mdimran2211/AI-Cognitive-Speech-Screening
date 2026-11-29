@@ -1,0 +1,182 @@
+[
+  {
+    "feature": "f0_max",
+    "importance": 0.091844
+  },
+  {
+    "feature": "shimmer_local",
+    "importance": 0.08039
+  },
+  {
+    "feature": "zero_crossing_mean",
+    "importance": 0.067688
+  },
+  {
+    "feature": "mfcc_4_mean",
+    "importance": 0.058803
+  },
+  {
+    "feature": "mfcc_3_mean",
+    "importance": 0.057136
+  },
+  {
+    "feature": "voiced_unvoiced_ratio",
+    "importance": 0.053923
+  },
+  {
+    "feature": "mfcc_1_std",
+    "importance": 0.039087
+  },
+  {
+    "feature": "duration_seconds",
+    "importance": 0.038413
+  },
+  {
+    "feature": "mfcc_8_std",
+    "importance": 0.033442
+  },
+  {
+    "feature": "mfcc_12_std",
+    "importance": 0.031932
+  },
+  {
+    "feature": "rms_mean",
+    "importance": 0.029983
+  },
+  {
+    "feature": "pause_duration_mean",
+    "importance": 0.029346
+  },
+  {
+    "feature": "hnr_mean",
+    "importance": 0.029226
+  },
+  {
+    "feature": "mfcc_6_mean",
+    "importance": 0.028669
+  },
+  {
+    "feature": "pitch_std",
+    "importance": 0.026457
+  },
+  {
+    "feature": "zero_crossing_std",
+    "importance": 0.024395
+  },
+  {
+    "feature": "mfcc_9_mean",
+    "importance": 0.021272
+  },
+  {
+    "feature": "mfcc_13_mean",
+    "importance": 0.018683
+  },
+  {
+    "feature": "mfcc_13_std",
+    "importance": 0.018297
+  },
+  {
+    "feature": "mfcc_6_std",
+    "importance": 0.017495
+  },
+  {
+    "feature": "quiet_ratio",
+    "importance": 0.014973
+  },
+  {
+    "feature": "mfcc_10_std",
+    "importance": 0.014212
+  },
+  {
+    "feature": "f0_min",
+    "importance": 0.013947
+  },
+  {
+    "feature": "mfcc_7_std",
+    "importance": 0.013809
+  },
+  {
+    "feature": "mfcc_9_std",
+    "importance": 0.013736
+  },
+  {
+    "feature": "mfcc_11_mean",
+    "importance": 0.013497
+  },
+  {
+    "feature": "mfcc_3_std",
+    "importance": 0.01348
+  },
+  {
+    "feature": "mfcc_12_mean",
+    "importance": 0.013277
+  },
+  {
+    "feature": "pause_ratio",
+    "importance": 0.012237
+  },
+  {
+    "feature": "rms_std",
+    "importance": 0.011496
+  },
+  {
+    "feature": "mfcc_2_mean",
+    "importance": 0.007269
+  },
+  {
+    "feature": "quiet_duration_seconds",
+    "importance": 0.006449
+  },
+  {
+    "feature": "mfcc_8_mean",
+    "importance": 0.006435
+  },
+  {
+    "feature": "mfcc_7_mean",
+    "importance": 0.006415
+  },
+  {
+    "feature": "mfcc_10_mean",
+    "importance": 0.006209
+  },
+  {
+    "feature": "pitch_mean",
+    "importance": 0.006147
+  },
+  {
+    "feature": "mfcc_2_std",
+    "importance": 0.006122
+  },
+  {
+    "feature": "mfcc_5_std",
+    "importance": 0.005749
+  },
+  {
+    "feature": "mfcc_4_std",
+    "importance": 0.005585
+  },
+  {
+    "feature": "mfcc_5_mean",
+    "importance": 0.00472
+  },
+  {
+    "feature": "pause_count",
+    "importance": 0.004645
+  },
+  {
+    "feature": "mfcc_1_mean",
+    "importance": 0.002937
+  },
+  {
+    "feature": "mfcc_11_std",
+    "importance": 0.000172
+  },
+  {
+    "feature": "jitter_local",
+    "importance": 0.0
+  },
+  {
+    "feature": "parselmouth_available",
+    "importance": 0.0
+  }
+]

@@ -1,0 +1,164 @@
+{
+  "model_name": "Logistic Regression",
+  "version": "2.0.0-voice",
+  "dataset": "ADReSSo 2021 Diagnostic Challenge",
+  "n_total": 166,
+  "n_train": 133,
+  "n_test": 33,
+  "feature_count": 45,
+  "feature_names": [
+    "duration_seconds",
+    "rms_mean",
+    "rms_std",
+    "zero_crossing_mean",
+    "zero_crossing_std",
+    "pitch_mean",
+    "pitch_std",
+    "quiet_ratio",
+    "quiet_duration_seconds",
+    "mfcc_1_mean",
+    "mfcc_1_std",
+    "mfcc_2_mean",
+    "mfcc_2_std",
+    "mfcc_3_mean",
+    "mfcc_3_std",
+    "mfcc_4_mean",
+    "mfcc_4_std",
+    "mfcc_5_mean",
+    "mfcc_5_std",
+    "mfcc_6_mean",
+    "mfcc_6_std",
+    "mfcc_7_mean",
+    "mfcc_7_std",
+    "mfcc_8_mean",
+    "mfcc_8_std",
+    "mfcc_9_mean",
+    "mfcc_9_std",
+    "mfcc_10_mean",
+    "mfcc_10_std",
+    "mfcc_11_mean",
+    "mfcc_11_std",
+    "mfcc_12_mean",
+    "mfcc_12_std",
+    "mfcc_13_mean",
+    "mfcc_13_std",
+    "f0_min",
+    "f0_max",
+    "voiced_unvoiced_ratio",
+    "jitter_local",
+    "shimmer_local",
+    "hnr_mean",
+    "pause_count",
+    "pause_duration_mean",
+    "pause_ratio",
+    "parselmouth_available"
+  ],
+  "label_mapping": {
+    "0": "CN",
+    "1": "AD"
+  },
+  "split_strategy": "Participant-level stratified 80/20 split",
+  "cv_protocol": "5-Fold Stratified Cross-Validation (train set only)",
+  "class_balance": {
+    "train_AD": 70,
+    "train_CN": 63,
+    "test_AD": 17,
+    "test_CN": 16
+  },
+  "nan_cells_before_imputation": 0,
+  "cv_results": {
+    "Logistic Regression": {
+      "cv_balanced_accuracy": {
+        "mean": 0.6981,
+        "std": 0.066,
+        "ci95_lo": 0.6402,
+        "ci95_hi": 0.7559,
+        "folds": [
+          0.7005,
+          0.7088,
+          0.7775,
+          0.7262,
+          0.5774
+        ]
+      },
+      "cv_f1_mean": 0.7074,
+      "cv_roc_auc_mean": 0.7735,
+      "cv_accuracy_mean": 0.6986
+    },
+    "SVM (RBF)": {
+      "cv_balanced_accuracy": {
+        "mean": 0.6326,
+        "std": 0.09,
+        "ci95_lo": 0.5537,
+        "ci95_hi": 0.7115,
+        "folds": [
+          0.7775,
+          0.6676,
+          0.6346,
+          0.5714,
+          0.5119
+        ]
+      },
+      "cv_f1_mean": 0.6182,
+      "cv_roc_auc_mean": 0.69,
+      "cv_accuracy_mean": 0.6302
+    },
+    "Random Forest": {
+      "cv_balanced_accuracy": {
+        "mean": 0.6525,
+        "std": 0.0604,
+        "ci95_lo": 0.5996,
+        "ci95_hi": 0.7054,
+        "folds": [
+          0.7363,
+          0.7033,
+          0.5907,
+          0.6488,
+          0.5833
+        ]
+      },
+      "cv_f1_mean": 0.6718,
+      "cv_roc_auc_mean": 0.7096,
+      "cv_accuracy_mean": 0.6536
+    }
+  },
+  "train_metrics": {
+    "set": "train",
+    "n_samples": 133,
+    "n_ad": 70,
+    "n_cn": 63,
+    "accuracy": 0.8496,
+    "balanced_accuracy": 0.85,
+    "sensitivity_ad_recall": 0.8429,
+    "specificity_cn_recall": 0.8571,
+    "precision": 0.8676,
+    "f1_score": 0.8551,
+    "roc_auc": 0.9295,
+    "confusion_matrix": {
+      "true_negatives_cn": 54,
+      "false_positives_ad": 9,
+      "false_negatives_cn": 11,
+      "true_positives_ad": 59
+    }
+  },
+  "test_metrics": {
+    "set": "held_out_test",
+    "n_samples": 33,
+    "n_ad": 17,
+    "n_cn": 16,
+    "accuracy": 0.5758,
+    "balanced_accuracy": 0.5735,
+    "sensitivity_ad_recall": 0.6471,
+    "specificity_cn_recall": 0.5,
+    "precision": 0.5789,
+    "f1_score": 0.6111,
+    "roc_auc": 0.6654,
+    "confusion_matrix": {
+      "true_negatives_cn": 8,
+      "false_positives_ad": 8,
+      "false_negatives_cn": 6,
+      "true_positives_ad": 11
+    }
+  },
+  "total_time_s": 20.6
+}

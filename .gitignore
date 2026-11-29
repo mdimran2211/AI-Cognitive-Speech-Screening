@@ -9,5 +9,9 @@ __pycache__/
 .mypy_cache/
 backend/outputs/*
 !backend/outputs/audio_only_model.joblib
+!backend/outputs/voice_screening_model.joblib
+!backend/outputs/model_metadata.json
+!backend/outputs/feature_importance.json
+backend/outputs/encrypted_vault/
 *.db
 dataset/

@@ -28,6 +28,18 @@ let speechRecognizer = null;
 let batchFilesList = [];
 let historyCache = [];
 
+// Phase 2: User Authentication & Role State
+let authToken = localStorage.getItem("voicecheck_token") || null;
+let authUser = JSON.parse(localStorage.getItem("voicecheck_user") || "null");
+
+function getAuthHeaders() {
+    const headers = {};
+    if (authToken) {
+        headers["Authorization"] = `Bearer ${authToken}`;
+    }
+    return headers;
+}
+
 // DOM Elements
 const audioFile = document.getElementById("audioFile");
 const dropZone = document.getElementById("dropZone");
@@ -159,7 +171,13 @@ const TAB_ALIASES = {
     "status": "system",
     "diagnostics": "system",
     "faq": "help",
-    "faqs": "help"
+    "faqs": "help",
+    "patient": "patient",
+    "patient-portal": "patient",
+    "profile": "patient",
+    "doctor": "doctor",
+    "doctor-dashboard": "doctor",
+    "clinic": "doctor"
 };
 
 function resolveTab(rawTab) {
@@ -197,7 +215,9 @@ function switchTab(rawTabId, updateHash = true) {
         "dataset": "Explore Dataset",
         "settings": "Settings & Privacy",
         "system": "App Status",
-        "help": "Help & FAQs"
+        "help": "Help & FAQs",
+        "patient": "Patient Clinical Portal",
+        "doctor": "Doctor Clinical Workspace"
     };
     const sectionNames = {
         "home": "Home",
@@ -209,7 +229,9 @@ function switchTab(rawTabId, updateHash = true) {
         "dataset": "Research & Tools",
         "settings": "Preferences",
         "system": "Diagnostics",
-        "help": "Support"
+        "help": "Support",
+        "patient": "Clinical Portal",
+        "doctor": "Clinical Portal"
     };
 
     if (breadcrumbPage) breadcrumbPage.textContent = pageNames[tabId] || "Voice Screening";
@@ -226,11 +248,16 @@ function switchTab(rawTabId, updateHash = true) {
 
     // Trigger tab-specific data loads
     if (tabId === "history") loadHistory();
-    if (tabId === "compare") populateCompareSelectors();
+    if (tabId === "compare") {
+        populateCompareSelectors();
+        if (typeof initLongitudinalCompare === "function") initLongitudinalCompare();
+    }
     if (tabId === "model-eval") loadModelEval();
     if (tabId === "dataset") loadDatasetInfo();
     if (tabId === "settings") loadSettings();
     if (tabId === "system") checkSystemHealth();
+    if (tabId === "patient") loadPatientPortal();
+    if (tabId === "doctor") loadDoctorDashboard();
 
     window.scrollTo({ top: 0, behavior: "smooth" });
 }
@@ -449,9 +476,21 @@ async function runAnalysis() {
     const formData = new FormData();
     formData.append("file", currentFile);
 
+    // Phase 1: Recording metadata parameters
+    const devType = document.getElementById("metaDeviceType")?.value || "Unspecified";
+    const envVal = document.getElementById("metaEnvironment")?.value || "Unspecified";
+    const taskVal = document.getElementById("metaPassageTask")?.value || "Unspecified";
+    const notesVal = document.getElementById("metaNotes")?.value || "";
+
+    formData.append("device_type", devType);
+    formData.append("environment", envVal);
+    formData.append("passage_task", taskVal);
+    formData.append("notes", notesVal);
+
     try {
         const resp = await fetch(`${API_BASE}/analyze-audio`, {
             method: "POST",
+            headers: getAuthHeaders(),
             body: formData
         });
 
@@ -518,6 +557,35 @@ function renderResults(data) {
 
     // Populate extended acoustic biomarker cards
     renderAcousticBiomarkers(v);
+
+    // Phase 1: Populate Recording Context & Metadata Card
+    const metaCard = document.getElementById("metadataDisplayCard");
+    const rm = data.recording_metadata || {};
+    if (metaCard) {
+        metaCard.classList.remove("hidden");
+        const dispDev = document.getElementById("metaDispDevice");
+        if (dispDev) dispDev.textContent = rm.device_type || "Unspecified";
+        const dispEnv = document.getElementById("metaDispEnv");
+        if (dispEnv) dispEnv.textContent = rm.environment || "Unspecified";
+        const dispTask = document.getElementById("metaDispTask");
+        if (dispTask) dispTask.textContent = rm.passage_task || "Unspecified";
+        const dispSnr = document.getElementById("metaDispSnr");
+        if (dispSnr) {
+            dispSnr.textContent = (rm.snr_db !== undefined && rm.snr_db !== null)
+                ? `${Number(rm.snr_db).toFixed(1)} dB (Measured)`
+                : "Not measured";
+        }
+        const notesBox = document.getElementById("metaNotesDisplay");
+        const dispNotes = document.getElementById("metaDispNotes");
+        if (notesBox && dispNotes) {
+            if (rm.notes && rm.notes.trim()) {
+                notesBox.classList.remove("hidden");
+                dispNotes.textContent = rm.notes;
+            } else {
+                notesBox.classList.add("hidden");
+            }
+        }
+    }
 
     // Populate linguistic features if transcription succeeded
     const ling = data.linguistic_features || null;
@@ -1024,10 +1092,14 @@ async function loadHistory() {
                 <td><small>${row.notes || "None"}</small></td>
                 <td>
                     <button class="btn-icon" title="Download PDF Report" onclick="downloadReportById(${row.id})">📥</button>
+                    <button class="btn-icon" title="Verify Cryptographic Report Integrity" onclick="quickVerifyReport(${row.id})">🔒</button>
                     <button class="btn-icon danger" title="Delete result" onclick="deleteHistoryItem(${row.id})">🗑️</button>
                 </td>
             </tr>`;
         }).join("");
+
+        // Check tamper-evident ledger integrity
+        checkLedgerIntegrity();
 
     } catch {
         historyTableBody.innerHTML = `<tr><td colspan="7" class="text-center text-danger">Could not load history from server.</td></tr>`;
@@ -1117,6 +1189,691 @@ function renderCompareCard(d) {
         <div class="compare-item"><span>Notes:</span> <strong>${d.notes || "None"}</strong></div>
     `;
 }
+
+// -------------------------------------------------------------
+// 10B. PHASE 3: LONGITUDINAL COMPARISON & TREND ANALYTICS
+// -------------------------------------------------------------
+let currentLongitudinalSessions = [];
+let activeLongitudinalPatientId = null;
+
+async function initLongitudinalCompare(preselectedPatientId = null) {
+    const title = document.getElementById("longitudinalPatientTitle");
+    const subtitle = document.getElementById("longitudinalPatientSubtitle");
+    const selectGroup = document.getElementById("longitudinalPatientSelectorGroup");
+    const patSelect = document.getElementById("longitudinalPatientSelect");
+    const sessionPicker = document.getElementById("longitudinalSessionPicker");
+    const resultsSec = document.getElementById("longitudinalResultsSection");
+    const warnBanner = document.getElementById("conditionWarningsBanner");
+
+    if (!title || !selectGroup || !patSelect) return;
+
+    // Reset previous results
+    if (resultsSec) resultsSec.classList.add("hidden");
+    if (warnBanner) warnBanner.classList.add("hidden");
+
+    if (!authToken || !authUser) {
+        title.textContent = "Longitudinal Screening (Sign-in Required)";
+        subtitle.innerHTML = `Please <a href="#" onclick="document.getElementById('openAuthModalBtn')?.click(); return false;" style="color:#60a5fa;text-decoration:underline;">log in as a patient or clinician</a> to access longitudinal tracking. Below you can use the direct two-recording comparison tool.`;
+        selectGroup.style.display = "none";
+        if (sessionPicker) sessionPicker.classList.add("hidden");
+        return;
+    }
+
+    if (authUser.role === "patient") {
+        activeLongitudinalPatientId = authUser.patient_id;
+        title.textContent = `My Longitudinal Screenings (${authUser.patient_id})`;
+        subtitle.textContent = "Review your sequential voice checks, acoustic deltas, and trajectory charts over time.";
+        selectGroup.style.display = "none";
+        await loadPatientLongitudinalSessions(authUser.patient_id);
+    } else if (authUser.role === "doctor") {
+        selectGroup.style.display = "flex";
+        title.textContent = "Clinician Longitudinal Patient Comparison";
+        subtitle.textContent = "Select an authorized patient to analyze speech trajectories across sessions.";
+
+        try {
+            const resp = await fetch(`${API_BASE}/doctor/patients`, { headers: getAuthHeaders() });
+            if (resp.ok) {
+                const data = await resp.json();
+                const patients = data.patients || [];
+                if (!patients.length) {
+                    patSelect.innerHTML = `<option value="">No authorized patients</option>`;
+                    if (sessionPicker) sessionPicker.classList.add("hidden");
+                    return;
+                }
+                patSelect.innerHTML = patients.map(p =>
+                    `<option value="${p.patient_id}">${p.full_name} (${p.patient_id}) - ${p.total_screenings || 0} checks</option>`
+                ).join("");
+
+                const targetPid = preselectedPatientId || patSelect.value;
+                if (preselectedPatientId) {
+                    patSelect.value = preselectedPatientId;
+                }
+                if (targetPid) {
+                    activeLongitudinalPatientId = targetPid;
+                    await loadPatientLongitudinalSessions(targetPid);
+                }
+            }
+        } catch (e) {
+            console.warn("Could not load authorized patients for compare:", e);
+        }
+    }
+}
+window.initLongitudinalCompare = initLongitudinalCompare;
+
+document.getElementById("loadLongitudinalBtn")?.addEventListener("click", () => {
+    const patSelect = document.getElementById("longitudinalPatientSelect");
+    if (patSelect && patSelect.value) {
+        activeLongitudinalPatientId = patSelect.value;
+        loadPatientLongitudinalSessions(patSelect.value);
+    }
+});
+
+async function loadPatientLongitudinalSessions(patientId) {
+    const sessionPicker = document.getElementById("longitudinalSessionPicker");
+    const listEl = document.getElementById("longitudinalSessionList");
+    if (!sessionPicker || !listEl) return;
+
+    listEl.innerHTML = `<div style="grid-column: 1/-1; padding: 12px; color: #94a3b8;">Loading chronological screening sessions...</div>`;
+    sessionPicker.classList.remove("hidden");
+
+    try {
+        const resp = await fetch(`${API_BASE}/patients/${patientId}/longitudinal`, {
+            headers: getAuthHeaders()
+        });
+        if (!resp.ok) {
+            throw new Error(`Failed to load sessions (HTTP ${resp.status})`);
+        }
+        const data = await resp.json();
+        const sessions = data.sessions || [];
+        currentLongitudinalSessions = sessions;
+
+        if (!sessions.length) {
+            listEl.innerHTML = `<div style="grid-column: 1/-1; padding: 12px; color: #94a3b8;">No screening sessions recorded for patient <code>${patientId}</code> yet.</div>`;
+            return;
+        }
+
+        listEl.innerHTML = sessions.map((s, idx) => {
+            const isTyp = (s.prediction === "CN");
+            const dateStr = s.created_at ? s.created_at.replace("T", " ").substring(0, 16) : `Session #${s.id}`;
+            const badgeCls = isTyp ? "badge-cn" : "badge-ad";
+            const badgeTxt = isTyp ? "Typical" : "Changes";
+            // Pre-select first and last session if 2 or more exist
+            const shouldCheck = (sessions.length >= 2 && (idx === 0 || idx === sessions.length - 1)) ? "checked" : "";
+
+            return `
+                <label class="session-check-card ${shouldCheck ? 'selected' : ''}" id="sessionCard_${s.id}">
+                    <input type="checkbox" name="longitudinalSessionCheckbox" value="${s.id}" ${shouldCheck} onchange="toggleSessionCardHighlight(${s.id})">
+                    <div class="session-check-meta">
+                        <div class="session-check-title">#${s.id} &bull; ${s.filename}</div>
+                        <div><strong>Date:</strong> ${dateStr}</div>
+                        <div><strong>Task:</strong> ${s.passage_task || "General Speech"}</div>
+                        <div><strong>Env:</strong> ${s.environment || "Unspecified"} (${s.device_type || "Unspecified"})</div>
+                        <div style="margin-top: 4px;"><span class="badge ${badgeCls}">${badgeTxt} (${(s.cn_score * 100).toFixed(0)}% / ${(s.ad_score * 100).toFixed(0)}%)</span></div>
+                    </div>
+                </label>
+            `;
+        }).join("");
+    } catch (err) {
+        listEl.innerHTML = `<div style="grid-column: 1/-1; padding: 12px; color: #f87171;">Error loading sessions: ${err.message}</div>`;
+    }
+}
+window.loadPatientLongitudinalSessions = loadPatientLongitudinalSessions;
+
+function toggleSessionCardHighlight(sessionId) {
+    const card = document.getElementById(`sessionCard_${sessionId}`);
+    const cb = card?.querySelector("input[type='checkbox']");
+    if (card && cb) {
+        card.classList.toggle("selected", cb.checked);
+    }
+}
+window.toggleSessionCardHighlight = toggleSessionCardHighlight;
+
+document.getElementById("runLongitudinalCompareBtn")?.addEventListener("click", () => {
+    const checkboxes = document.querySelectorAll("input[name='longitudinalSessionCheckbox']:checked");
+    const selectedIds = Array.from(checkboxes).map(cb => parseInt(cb.value, 10));
+
+    if (selectedIds.length < 2) {
+        alert("Please select at least 2 sessions to run longitudinal comparison.");
+        return;
+    }
+    if (!activeLongitudinalPatientId) {
+        alert("No active patient selected.");
+        return;
+    }
+    runLongitudinalComparison(activeLongitudinalPatientId, selectedIds);
+});
+
+async function runLongitudinalComparison(patientId, sessionIds) {
+    const resultsSec = document.getElementById("longitudinalResultsSection");
+    const warnBanner = document.getElementById("conditionWarningsBanner");
+    const warnList = document.getElementById("conditionWarningsList");
+    const tableBody = document.getElementById("longitudinalDeltaTableBody");
+    const discText = document.getElementById("longitudinalDisclaimerText");
+
+    try {
+        const url = `${API_BASE}/patients/${patientId}/compare?session_ids=${sessionIds.join(",")}`;
+        const resp = await fetch(url, { headers: getAuthHeaders() });
+        if (!resp.ok) {
+            const errData = await resp.json().catch(() => ({}));
+            throw new Error(errData.detail || `Comparison request failed (HTTP ${resp.status})`);
+        }
+
+        const data = await resp.json();
+        const comparisons = data.comparisons || [];
+        const sessions = data.sessions || [];
+
+        // 1. Condition Warnings
+        const allWarnings = [];
+        comparisons.forEach(c => {
+            (c.condition_warnings || []).forEach(w => {
+                if (!allWarnings.includes(w)) allWarnings.push(w);
+            });
+        });
+
+        if (warnBanner && warnList) {
+            if (allWarnings.length > 0) {
+                warnList.innerHTML = allWarnings.map(w => `<li>${w}</li>`).join("");
+                warnBanner.classList.remove("hidden");
+            } else {
+                warnBanner.classList.add("hidden");
+            }
+        }
+
+        // 2. Render Delta Table
+        if (tableBody && comparisons.length > 0) {
+            // Display metrics from the comparison between the first (baseline) and last session
+            const firstComp = comparisons[0];
+            const lastComp = comparisons[comparisons.length - 1];
+            // If multiple pairwise comparisons, compare overall baseline (first sess) vs latest (last sess)
+            const mBaseline = firstComp.metrics;
+            const mLatest = lastComp.metrics;
+
+            const metricDefinitions = [
+                { key: "f0_mean", label: "Fundamental Frequency (Mean Pitch)", unit: "Hz", context: "Baseline vocal pitch level; natural variations occur with mood and time of day." },
+                { key: "f0_std", label: "Pitch Dynamic Variation (F0 SD)", unit: "Hz", context: "Degree of pitch modulation and intonation dynamic range during speech." },
+                { key: "jitter_local", label: "Pitch Micro-Instability (Jitter)", unit: "%", context: "Cycle-to-cycle frequency variation; higher values may reflect vocal strain or tremor.", factor: 100 },
+                { key: "shimmer_local", label: "Amplitude Micro-Instability (Shimmer)", unit: "%", context: "Cycle-to-cycle loudness variation; sensitive to breath control and phonation stability.", factor: 100 },
+                { key: "hnr_mean", label: "Harmonics-to-Noise Ratio (Clarity)", unit: "dB", context: "Ratio of harmonic voice sound to ambient turbulence and breathiness." },
+                { key: "pause_duration_mean", label: "Mean Pause Length", unit: "s", context: "Average duration of hesitation intervals during spontaneous speech." },
+                { key: "pause_ratio", label: "Total Pause Ratio", unit: "%", context: "Proportion of total speech duration spent in pauses and hesitations.", factor: 100 },
+                { key: "wpm", label: "Speech Rate (Words Per Minute)", unit: "WPM", context: "Articulatory pace and flow; influenced by cognitive processing and task familiarity." },
+                { key: "ttr", label: "Type-Token Ratio (Vocabulary Diversity)", unit: "", context: "Ratio of unique words to total words; reflects lexical variety in picture description." },
+                { key: "filler_pct", label: "Filler Words Fraction (Uh/Um)", unit: "%", context: "Percentage of total tokens identified as speech disfluency hesitations." },
+                { key: "cn_score", label: "AI Typical Pattern Probability", unit: "%", context: "Research model estimated likelihood of typical speech characteristics.", factor: 100 },
+                { key: "ad_score", label: "AI Cognitive Change Probability", unit: "%", context: "Research model estimated likelihood of speech acoustic alterations.", factor: 100 }
+            ];
+
+            tableBody.innerHTML = metricDefinitions.map(def => {
+                const mA = mBaseline[def.key] || {};
+                const mB = mLatest[def.key] || {};
+                const rawValA = mA.session_a;
+                const rawValB = mB.session_b;
+
+                if (rawValA === null || rawValA === undefined || rawValB === null || rawValB === undefined) {
+                    return `
+                        <tr>
+                            <td><strong>${def.label}</strong></td>
+                            <td colspan="4" style="color: #64748b; font-style: italic;">Not measured in these sessions</td>
+                            <td style="font-size: 0.8rem; color: #94a3b8;">${def.context}</td>
+                        </tr>
+                    `;
+                }
+
+                const mult = def.factor || 1;
+                const valA = (rawValA * mult).toFixed(mult === 100 ? 2 : (def.unit === "" ? 3 : 1));
+                const valB = (rawValB * mult).toFixed(mult === 100 ? 2 : (def.unit === "" ? 3 : 1));
+                const absDeltaRaw = (rawValB - rawValA) * mult;
+                const absDelta = (absDeltaRaw >= 0 ? "+" : "") + absDeltaRaw.toFixed(mult === 100 ? 2 : (def.unit === "" ? 3 : 1));
+
+                let pctText = "â€”";
+                if (rawValA !== 0) {
+                    const pctVal = ((rawValB - rawValA) / rawValA) * 100;
+                    pctText = (pctVal >= 0 ? "+" : "") + pctVal.toFixed(1) + "%";
+                }
+
+                const badgeClass = Math.abs(absDeltaRaw) < 0.001 ? "neutral" : (absDeltaRaw > 0 ? "increase" : "decrease");
+
+                return `
+                    <tr>
+                        <td><strong>${def.label}</strong></td>
+                        <td>${valA} ${def.unit}</td>
+                        <td>${valB} ${def.unit}</td>
+                        <td><span class="delta-badge ${badgeClass}">${absDelta} ${def.unit}</span></td>
+                        <td><span class="delta-badge ${badgeClass}">${pctText}</span></td>
+                        <td style="font-size: 0.82rem; color: #94a3b8; line-height: 1.4;">${def.context}</td>
+                    </tr>
+                `;
+            }).join("");
+        }
+
+        // 3. Render Trend Charts
+        renderLongitudinalTrendCharts(sessions);
+
+        // 4. Update Disclaimer
+        if (discText && data.disclaimer) {
+            discText.innerHTML = `<strong>Research &amp; Longitudinal Monitoring Notice:</strong> ${data.disclaimer}`;
+        }
+
+        // 5. Unhide Results Section and scroll into view
+        if (resultsSec) {
+            resultsSec.classList.remove("hidden");
+            resultsSec.scrollIntoView({ behavior: "smooth" });
+        }
+    } catch (err) {
+        alert(`Longitudinal comparison error: ${err.message}`);
+    }
+}
+window.runLongitudinalComparison = runLongitudinalComparison;
+
+function renderLongitudinalTrendCharts(sessions) {
+    if (!sessions || !sessions.length) return;
+
+    const xLabels = sessions.map(s => {
+        if (!s.created_at) return `#${s.id}`;
+        return s.created_at.substring(5, 10); // MM-DD
+    });
+
+    // Chart 1: Pitch F0 Mean & Pitch SD
+    const f0MeanSeries = {
+        name: "F0 Mean (Hz)",
+        color: "#3b82f6",
+        values: sessions.map(s => s.metrics?.f0_mean)
+    };
+    const f0StdSeries = {
+        name: "F0 SD (Hz)",
+        color: "#60a5fa",
+        values: sessions.map(s => s.metrics?.f0_std)
+    };
+    drawCanvasLineChart("chartF0", [f0MeanSeries, f0StdSeries], xLabels);
+
+    // Chart 2: Stability (Jitter % x 100, HNR dB)
+    const jitterSeries = {
+        name: "Jitter (% x10)",
+        color: "#f59e0b",
+        values: sessions.map(s => s.metrics?.jitter_local !== null && s.metrics?.jitter_local !== undefined ? s.metrics.jitter_local * 1000 : null)
+    };
+    const hnrSeries = {
+        name: "HNR (dB)",
+        color: "#10b981",
+        values: sessions.map(s => s.metrics?.hnr_mean)
+    };
+    drawCanvasLineChart("chartStability", [jitterSeries, hnrSeries], xLabels);
+
+    // Chart 3: Pauses (Pause Duration s, Pause Ratio % x 100)
+    const pauseDurSeries = {
+        name: "Mean Pause (s x10)",
+        color: "#8b5cf6",
+        values: sessions.map(s => s.metrics?.pause_duration_mean !== null && s.metrics?.pause_duration_mean !== undefined ? s.metrics.pause_duration_mean * 10 : null)
+    };
+    const pauseRatioSeries = {
+        name: "Pause Ratio (%)",
+        color: "#ec4899",
+        values: sessions.map(s => s.metrics?.pause_ratio !== null && s.metrics?.pause_ratio !== undefined ? s.metrics.pause_ratio * 100 : null)
+    };
+    drawCanvasLineChart("chartPauses", [pauseDurSeries, pauseRatioSeries], xLabels);
+
+    // Chart 4: Linguistic Pace (WPM & TTR % x 100)
+    const wpmSeries = {
+        name: "Words / Min",
+        color: "#06b6d4",
+        values: sessions.map(s => s.metrics?.wpm)
+    };
+    const ttrSeries = {
+        name: "Vocab TTR (%)",
+        color: "#14b8a6",
+        values: sessions.map(s => s.metrics?.ttr !== null && s.metrics?.ttr !== undefined ? s.metrics.ttr * 100 : null)
+    };
+    drawCanvasLineChart("chartLinguistic", [wpmSeries, ttrSeries], xLabels);
+}
+
+function drawCanvasLineChart(canvasId, seriesList, xLabels) {
+    const canvas = document.getElementById(canvasId);
+    if (!canvas || !canvas.getContext) return;
+
+    const ctx = canvas.getContext("2d");
+    const width = canvas.width;
+    const height = canvas.height;
+
+    // Clear canvas
+    ctx.clearRect(0, 0, width, height);
+
+    // Background fill
+    ctx.fillStyle = "#0f172a";
+    ctx.fillRect(0, 0, width, height);
+
+    // Find min and max across all valid series points
+    let minVal = Infinity;
+    let maxVal = -Infinity;
+    seriesList.forEach(s => {
+        (s.values || []).forEach(v => {
+            if (v !== null && v !== undefined && !isNaN(v)) {
+                if (v < minVal) minVal = v;
+                if (v > maxVal) maxVal = v;
+            }
+        });
+    });
+
+    if (minVal === Infinity || maxVal === -Infinity) {
+        ctx.fillStyle = "#64748b";
+        ctx.font = "12px sans-serif";
+        ctx.textAlign = "center";
+        ctx.fillText("Insufficient data points to plot", width / 2, height / 2);
+        return;
+    }
+
+    if (minVal === maxVal) {
+        minVal -= 1;
+        maxVal += 1;
+    }
+
+    // Add padding to range
+    const range = maxVal - minVal;
+    minVal -= range * 0.1;
+    maxVal += range * 0.1;
+
+    const padLeft = 45;
+    const padRight = 20;
+    const padTop = 32;
+    const padBottom = 28;
+    const plotW = width - padLeft - padRight;
+    const plotH = height - padTop - padBottom;
+
+    // Draw gridlines (3 horizontal)
+    ctx.strokeStyle = "#1e293b";
+    ctx.lineWidth = 1;
+    ctx.fillStyle = "#64748b";
+    ctx.font = "10px sans-serif";
+    ctx.textAlign = "right";
+
+    for (let i = 0; i <= 3; i++) {
+        const yVal = minVal + ((maxVal - minVal) * (i / 3));
+        const yPos = padTop + plotH - (plotH * (i / 3));
+        ctx.beginPath();
+        ctx.moveTo(padLeft, yPos);
+        ctx.lineTo(width - padRight, yPos);
+        ctx.stroke();
+        ctx.fillText(yVal.toFixed(1), padLeft - 6, yPos + 3);
+    }
+
+    // Draw series lines and points
+    const n = xLabels.length;
+    const stepX = n > 1 ? plotW / (n - 1) : plotW / 2;
+
+    seriesList.forEach(series => {
+        const pts = [];
+        for (let i = 0; i < n; i++) {
+            const val = series.values ? series.values[i] : null;
+            if (val !== null && val !== undefined && !isNaN(val)) {
+                const xPos = padLeft + (n > 1 ? i * stepX : plotW / 2);
+                const yPos = padTop + plotH - (((val - minVal) / (maxVal - minVal)) * plotH);
+                pts.push({ x: xPos, y: yPos, val: val, idx: i });
+            }
+        }
+
+        if (pts.length > 0) {
+            // Draw connecting line
+            ctx.beginPath();
+            ctx.strokeStyle = series.color;
+            ctx.lineWidth = 2.2;
+            pts.forEach((pt, idx) => {
+                if (idx === 0) ctx.moveTo(pt.x, pt.y);
+                else ctx.lineTo(pt.x, pt.y);
+            });
+            ctx.stroke();
+
+            // Draw points and values
+            pts.forEach(pt => {
+                ctx.beginPath();
+                ctx.arc(pt.x, pt.y, 4, 0, Math.PI * 2);
+                ctx.fillStyle = series.color;
+                ctx.fill();
+                ctx.strokeStyle = "#0f172a";
+                ctx.lineWidth = 1.5;
+                ctx.stroke();
+
+                // Point value label
+                ctx.fillStyle = "#e2e8f0";
+                ctx.font = "9px sans-serif";
+                ctx.textAlign = "center";
+                ctx.fillText(pt.val.toFixed(1), pt.x, pt.y - 7);
+            });
+        }
+    });
+
+    // Draw X-axis labels
+    ctx.fillStyle = "#94a3b8";
+    ctx.font = "10px sans-serif";
+    ctx.textAlign = "center";
+    for (let i = 0; i < n; i++) {
+        const xPos = padLeft + (n > 1 ? i * stepX : plotW / 2);
+        ctx.fillText(xLabels[i], xPos, height - 8);
+    }
+
+    // Draw legend at top
+    let legX = padLeft;
+    ctx.font = "10px sans-serif";
+    ctx.textAlign = "left";
+    seriesList.forEach(series => {
+        ctx.fillStyle = series.color;
+        ctx.fillRect(legX, 8, 12, 10);
+        ctx.fillStyle = "#cbd5e1";
+        ctx.fillText(series.name, legX + 16, 17);
+        legX += ctx.measureText(series.name).width + 30;
+    });
+}
+
+function openDoctorPatientCompare(patientId) {
+    if (!patientId) return;
+    switchTab("compare");
+    setTimeout(() => {
+        initLongitudinalCompare(patientId);
+    }, 100);
+}
+window.openDoctorPatientCompare = openDoctorPatientCompare;
+
+// -------------------------------------------------------------
+// 10C. PHASE 4: CRYPTOGRAPHIC AUDIT TRAIL & REPORT INTEGRITY
+// -------------------------------------------------------------
+
+async function checkLedgerIntegrity() {
+    const badge = document.getElementById("ledgerIntegrityBadge");
+    if (!badge) return;
+
+    badge.className = "delta-badge neutral";
+    badge.textContent = "Verifying hash chain...";
+
+    try {
+        const resp = await fetch(`${API_BASE}/audit/ledger/integrity`, {
+            headers: getAuthHeaders()
+        });
+        if (!resp.ok) {
+            badge.className = "delta-badge neutral";
+            badge.textContent = "Sign in to verify chain";
+            return;
+        }
+        const data = await resp.json();
+        if (data.is_valid) {
+            badge.className = "delta-badge increase";
+            badge.textContent = `✔ Chain Intact (${data.total_blocks} Blocks Verified)`;
+        } else {
+            badge.className = "delta-badge decrease";
+            badge.textContent = `⚠ Chain Broken at Block #${data.broken_at_block}`;
+        }
+    } catch {
+        badge.className = "delta-badge neutral";
+        badge.textContent = "Chain check offline";
+    }
+}
+window.checkLedgerIntegrity = checkLedgerIntegrity;
+
+document.getElementById("checkLedgerIntegrityBtn")?.addEventListener("click", () => {
+    checkLedgerIntegrity();
+});
+
+async function verifyReportFile(analysisId, file = null) {
+    const resultCard = document.getElementById("verifyResultCard");
+    if (!resultCard) return;
+
+    resultCard.classList.remove("hidden");
+    resultCard.style.background = "rgba(15,23,42,0.8)";
+    resultCard.style.border = "1px solid #334155";
+    resultCard.innerHTML = `<div style="color: #94a3b8;">Computing SHA-256 hash and verifying against tamper-evident ledger...</div>`;
+
+    try {
+        let resp;
+        if (file) {
+            const formData = new FormData();
+            formData.append("file", file);
+            resp = await fetch(`${API_BASE}/audit/verify-report/${analysisId}`, {
+                method: "POST",
+                headers: getAuthHeaders(),
+                body: formData
+            });
+        } else {
+            resp = await fetch(`${API_BASE}/audit/verify-report/${analysisId}`, {
+                method: "POST",
+                headers: getAuthHeaders()
+            });
+        }
+
+        if (!resp.ok) {
+            const err = await resp.json().catch(() => ({}));
+            throw new Error(err.detail || `Verification request failed (HTTP ${resp.status})`);
+        }
+
+        const data = await resp.json();
+        const isAuth = data.is_authentic;
+        const bg = isAuth ? "rgba(16,185,129,0.12)" : "rgba(239,68,68,0.15)";
+        const border = isAuth ? "rgba(16,185,129,0.4)" : "rgba(239,68,68,0.4)";
+        const titleColor = isAuth ? "#34d399" : "#f87171";
+        const icon = isAuth ? "✔" : "✖";
+
+        resultCard.style.background = bg;
+        resultCard.style.border = `1px solid ${border}`;
+        resultCard.innerHTML = `
+            <div style="display: flex; gap: 10px; align-items: flex-start;">
+                <span style="font-size: 1.4rem; color: ${titleColor};">${icon}</span>
+                <div style="flex: 1; font-size: 0.85rem; line-height: 1.5;">
+                    <strong style="color: ${titleColor}; font-size: 0.95rem;">${data.status}: ${data.message}</strong>
+                    <div style="margin-top: 8px; display: grid; gap: 4px; font-family: monospace; font-size: 0.78rem; color: #cbd5e1;">
+                        <div><strong>Analysis ID:</strong> #${data.analysis_id}</div>
+                        <div><strong>Calculated SHA-256:</strong> <code>${data.calculated_hash}</code></div>
+                        <div><strong>Recorded Ledger Hash:</strong> <code>${data.recorded_hash || 'No prior record'}</code></div>
+                        ${data.block_index !== undefined ? `<div><strong>Ledger Block #:</strong> Block #${data.block_index} &bull; <strong>Fabric Tx ID:</strong> <code>${data.fabric_tx_id || 'N/A'}</code></div>` : ''}
+                        ${data.recorded_at ? `<div><strong>Registered At:</strong> ${data.recorded_at.replace('T', ' ')}</div>` : ''}
+                        <div><strong>Cryptographic Hash Chain:</strong> ${data.ledger_chain_intact ? '<span style="color:#34d399;">VERIFIED INTACT</span>' : '<span style="color:#f87171;">BROKEN</span>'}</div>
+                    </div>
+                </div>
+            </div>
+        `;
+    } catch (err) {
+        resultCard.style.background = "rgba(239,68,68,0.15)";
+        resultCard.style.border = "1px solid rgba(239,68,68,0.4)";
+        resultCard.innerHTML = `<div style="color: #f87171;">Verification Error: ${err.message}</div>`;
+    }
+}
+window.verifyReportFile = verifyReportFile;
+
+document.getElementById("runReportVerifyBtn")?.addEventListener("click", () => {
+    const fileInput = document.getElementById("verifyReportInput");
+    const idInput = document.getElementById("verifyAnalysisIdInput");
+    const aid = idInput ? parseInt(idInput.value, 10) : null;
+
+    if (!aid || isNaN(aid)) {
+        alert("Please enter a valid Analysis ID # to verify.");
+        return;
+    }
+
+    const file = fileInput?.files?.[0] || null;
+    verifyReportFile(aid, file);
+});
+
+function quickVerifyReport(analysisId) {
+    const idInput = document.getElementById("verifyAnalysisIdInput");
+    const panel = document.getElementById("reportVerifierPanel");
+    if (idInput) idInput.value = analysisId;
+    if (panel) panel.scrollIntoView({ behavior: "smooth" });
+    verifyReportFile(analysisId, null);
+}
+window.quickVerifyReport = quickVerifyReport;
+
+async function loadPatientAuditTrail() {
+    const tbody = document.getElementById("patientAuditTrailTableBody");
+    if (!tbody || !authToken) return;
+
+    try {
+        const resp = await fetch(`${API_BASE}/audit/trail?limit=25`, {
+            headers: getAuthHeaders()
+        });
+        if (!resp.ok) return;
+        const data = await resp.json();
+        const trail = data.trail || [];
+
+        if (!trail.length) {
+            tbody.innerHTML = `<tr><td colspan="6" class="text-center">No cryptographic ledger events recorded for this account yet.</td></tr>`;
+            return;
+        }
+
+        tbody.innerHTML = trail.map(b => {
+            const dateStr = b.timestamp ? b.timestamp.replace("T", " ").substring(0, 19) : "—";
+            const shortHash = b.payload_hash ? `${b.payload_hash.substring(0, 16)}...` : "—";
+            const shortTx = b.fabric_tx_id ? b.fabric_tx_id.substring(0, 18) + "..." : "—";
+
+            return `
+                <tr>
+                    <td><strong>#${b.block_index}</strong></td>
+                    <td style="font-size:0.8rem;">${dateStr}</td>
+                    <td><span class="portal-badge" style="font-size:0.75rem;padding:2px 6px;">${b.event_type}</span></td>
+                    <td><code>${b.entity_id}</code></td>
+                    <td title="${b.payload_hash}"><code>${shortHash}</code></td>
+                    <td title="${b.fabric_tx_id}"><small>${shortTx}</small></td>
+                </tr>
+            `;
+        }).join("");
+    } catch (e) {
+        console.warn("Could not load patient audit trail:", e);
+    }
+}
+window.loadPatientAuditTrail = loadPatientAuditTrail;
+
+async function loadDoctorAuditTrail() {
+    const tbody = document.getElementById("doctorAuditTrailTableBody");
+    if (!tbody || !authToken) return;
+
+    try {
+        const resp = await fetch(`${API_BASE}/audit/trail?limit=25`, {
+            headers: getAuthHeaders()
+        });
+        if (!resp.ok) return;
+        const data = await resp.json();
+        const trail = data.trail || [];
+
+        if (!trail.length) {
+            tbody.innerHTML = `<tr><td colspan="6" class="text-center">No clinician audit events recorded yet.</td></tr>`;
+            return;
+        }
+
+        tbody.innerHTML = trail.map(b => {
+            const dateStr = b.timestamp ? b.timestamp.replace("T", " ").substring(0, 19) : "—";
+            const shortHash = b.payload_hash ? `${b.payload_hash.substring(0, 16)}...` : "—";
+            const shortTx = b.fabric_tx_id ? b.fabric_tx_id.substring(0, 18) + "..." : "—";
+
+            return `
+                <tr>
+                    <td><strong>#${b.block_index}</strong></td>
+                    <td style="font-size:0.8rem;">${dateStr}</td>
+                    <td><span class="portal-badge" style="font-size:0.75rem;padding:2px 6px;">${b.event_type}</span></td>
+                    <td><code>${b.entity_id}</code></td>
+                    <td title="${b.payload_hash}"><code>${shortHash}</code></td>
+                    <td title="${b.fabric_tx_id}"><small>${shortTx}</small></td>
+                </tr>
+            `;
+        }).join("");
+    } catch (e) {
+        console.warn("Could not load doctor audit trail:", e);
+    }
+}
+window.loadDoctorAuditTrail = loadDoctorAuditTrail;
 
 // -------------------------------------------------------------
 // 11. MODEL EVALUATION & DATASET EXPLORER
@@ -1333,6 +2090,16 @@ async function checkSystemHealth() {
             document.getElementById("sysPyavStatus").textContent = `Active (v${data.pyav_version})`;
             document.getElementById("sysDbStatus").textContent = `Active (${data.database_records} saved analyses)`;
             document.getElementById("sysCodecsList").textContent = data.supported_codecs.join(", ").toUpperCase();
+
+            // Phase 5: Fetch vault encryption status
+            try {
+                const vaultResp = await fetch(`${API_BASE}/vault/status`);
+                if (vaultResp.ok) {
+                    const v = await vaultResp.json();
+                    const el = document.getElementById("sysVaultStatus");
+                    if (el) el.textContent = `Active: ${v.algorithm} (${v.total_encrypted_artifacts} encrypted files, ${v.key_source})`;
+                }
+            } catch {}
         }
     } catch {
         if (systemStatusText) systemStatusText.textContent = "Server offline";
@@ -1352,3 +2119,545 @@ function debounce(func, wait) {
 // Initial check on load
 checkSystemHealth();
 setInterval(checkSystemHealth, 30000);
+
+// =============================================================
+// PHASE 2: AUTHENTICATION, PATIENT PORTAL & DOCTOR DASHBOARD
+// =============================================================
+
+// -------------------------------------------------------------
+// A. Authentication UI State & Modal Handlers
+// -------------------------------------------------------------
+const userStatusText = document.getElementById("userStatusText");
+const openAuthModalBtn = document.getElementById("openAuthModalBtn");
+const logoutBtn = document.getElementById("logoutBtn");
+const authModal = document.getElementById("authModal");
+const closeAuthModalBtn = document.getElementById("closeAuthModalBtn");
+const authTabLoginBtn = document.getElementById("authTabLoginBtn");
+const authTabRegisterBtn = document.getElementById("authTabRegisterBtn");
+const loginForm = document.getElementById("loginForm");
+const registerForm = document.getElementById("registerForm");
+const authMsgBanner = document.getElementById("authMsgBanner");
+const roleOptionPatient = document.getElementById("roleOptionPatient");
+const roleOptionDoctor = document.getElementById("roleOptionDoctor");
+const patientExtraFields = document.getElementById("patientExtraFields");
+const doctorExtraFields = document.getElementById("doctorExtraFields");
+let selectedRegisterRole = "patient";
+
+function showAuthMessage(msg, isError = true) {
+    if (!authMsgBanner) return;
+    authMsgBanner.textContent = msg;
+    authMsgBanner.className = `auth-msg-banner ${isError ? "error" : "success"}`;
+    authMsgBanner.classList.remove("hidden");
+}
+
+function clearAuthMessage() {
+    if (!authMsgBanner) return;
+    authMsgBanner.textContent = "";
+    authMsgBanner.className = "auth-msg-banner hidden";
+}
+
+function updateAuthUI() {
+    if (authToken && authUser) {
+        const prefix = authUser.role === "doctor" ? "Dr. " : "";
+        const displayName = authUser.profile?.full_name || authUser.username;
+        const idBadge = authUser.role === "patient" ? (authUser.patient_id || "") : (authUser.doctor_id || "");
+        if (userStatusText) {
+            userStatusText.textContent = `${prefix}${displayName} (${idBadge || authUser.role})`;
+        }
+        if (openAuthModalBtn) openAuthModalBtn.classList.add("hidden");
+        if (logoutBtn) logoutBtn.classList.remove("hidden");
+    } else {
+        if (userStatusText) userStatusText.textContent = "Guest Mode";
+        if (openAuthModalBtn) openAuthModalBtn.classList.remove("hidden");
+        if (logoutBtn) logoutBtn.classList.add("hidden");
+    }
+}
+
+openAuthModalBtn?.addEventListener("click", () => {
+    clearAuthMessage();
+    authModal?.classList.remove("hidden");
+});
+
+closeAuthModalBtn?.addEventListener("click", () => {
+    authModal?.classList.add("hidden");
+});
+
+authModal?.addEventListener("click", (e) => {
+    if (e.target === authModal) {
+        authModal.classList.add("hidden");
+    }
+});
+
+authTabLoginBtn?.addEventListener("click", () => {
+    authTabLoginBtn.classList.add("active");
+    authTabRegisterBtn.classList.remove("active");
+    loginForm?.classList.remove("hidden");
+    registerForm?.classList.add("hidden");
+    clearAuthMessage();
+});
+
+authTabRegisterBtn?.addEventListener("click", () => {
+    authTabRegisterBtn.classList.add("active");
+    authTabLoginBtn.classList.remove("active");
+    registerForm?.classList.remove("hidden");
+    loginForm?.classList.add("hidden");
+    clearAuthMessage();
+});
+
+roleOptionPatient?.addEventListener("click", () => {
+    selectedRegisterRole = "patient";
+    roleOptionPatient.classList.add("active");
+    roleOptionDoctor.classList.remove("active");
+    patientExtraFields?.classList.remove("hidden");
+    doctorExtraFields?.classList.add("hidden");
+});
+
+roleOptionDoctor?.addEventListener("click", () => {
+    selectedRegisterRole = "doctor";
+    roleOptionDoctor.classList.add("active");
+    roleOptionPatient.classList.remove("active");
+    doctorExtraFields?.classList.remove("hidden");
+    patientExtraFields?.classList.add("hidden");
+});
+
+loginForm?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    clearAuthMessage();
+    const username = document.getElementById("loginUsername")?.value;
+    const password = document.getElementById("loginPassword")?.value;
+
+    try {
+        const resp = await fetch(`${API_BASE}/auth/login`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ username, password })
+        });
+        const data = await resp.json();
+        if (!resp.ok) {
+            throw new Error(data.detail || "Login failed.");
+        }
+
+        authToken = data.access_token;
+        authUser = data.user;
+        localStorage.setItem("voicecheck_token", authToken);
+        localStorage.setItem("voicecheck_user", JSON.stringify(authUser));
+
+        updateAuthUI();
+        showAuthMessage(`Signed in successfully as ${authUser.username}!`, false);
+        setTimeout(() => {
+            authModal?.classList.add("hidden");
+            if (authUser.role === "patient") {
+                switchTab("patient");
+            } else if (authUser.role === "doctor") {
+                switchTab("doctor");
+            }
+        }, 1000);
+    } catch (err) {
+        showAuthMessage(err.message || "Failed to sign in.");
+    }
+});
+
+registerForm?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    clearAuthMessage();
+
+    const username = document.getElementById("regUsername")?.value;
+    const email = document.getElementById("regEmail")?.value;
+    const password = document.getElementById("regPassword")?.value;
+    const fullName = document.getElementById("regFullName")?.value;
+
+    const payload = {
+        username,
+        email,
+        password,
+        role: selectedRegisterRole,
+        full_name: fullName
+    };
+
+    if (selectedRegisterRole === "patient") {
+        payload.dob = document.getElementById("regDob")?.value || "";
+        payload.emergency_contact = document.getElementById("regEmergency")?.value || "";
+    } else {
+        payload.license_number = document.getElementById("regLicense")?.value || "";
+        payload.specialization = document.getElementById("regSpecialization")?.value || "";
+        payload.hospital_clinic = document.getElementById("regHospital")?.value || "";
+    }
+
+    try {
+        const resp = await fetch(`${API_BASE}/auth/register`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(payload)
+        });
+        const data = await resp.json();
+        if (!resp.ok) {
+            throw new Error(data.detail || "Registration failed.");
+        }
+
+        authToken = data.access_token;
+        authUser = data.user;
+        localStorage.setItem("voicecheck_token", authToken);
+        localStorage.setItem("voicecheck_user", JSON.stringify(authUser));
+
+        updateAuthUI();
+        showAuthMessage(`Account created successfully! Welcome, ${fullName}.`, false);
+        setTimeout(() => {
+            authModal?.classList.add("hidden");
+            if (authUser.role === "patient") {
+                switchTab("patient");
+            } else if (authUser.role === "doctor") {
+                switchTab("doctor");
+            }
+        }, 1200);
+    } catch (err) {
+        showAuthMessage(err.message || "Failed to register.");
+    }
+});
+
+logoutBtn?.addEventListener("click", () => {
+    authToken = null;
+    authUser = null;
+    localStorage.removeItem("voicecheck_token");
+    localStorage.removeItem("voicecheck_user");
+    updateAuthUI();
+    switchTab("home");
+    alert("You have been signed out.");
+});
+
+// -------------------------------------------------------------
+// B. Patient Portal Implementation
+// -------------------------------------------------------------
+async function loadPatientPortal() {
+    if (!authToken || !authUser || authUser.role !== "patient") {
+        const banner = document.getElementById("patientProfileDetails");
+        if (banner) {
+            banner.innerHTML = `
+                <div style="background: rgba(239,68,68,0.15); border: 1px solid rgba(239,68,68,0.3); padding: 14px; border-radius: 8px; color: #fca5a5;">
+                    🔒 <strong>Patient Sign-In Required:</strong> Please log in or create a patient account to view your profile, manage doctor permissions, and access personal screening history.
+                    <div style="margin-top: 10px;">
+                        <button type="button" class="btn-auth-action" onclick="document.getElementById('openAuthModalBtn')?.click()">Log In / Register Now</button>
+                    </div>
+                </div>
+            `;
+        }
+        return;
+    }
+
+    // 1. Fetch & display profile
+    try {
+        const profResp = await fetch(`${API_BASE}/patient/profile`, { headers: getAuthHeaders() });
+        if (profResp.ok) {
+            const profData = await profResp.json();
+            const p = profData.profile;
+            document.getElementById("patientDisplayName").textContent = p.full_name || authUser.username;
+            document.getElementById("patientDisplayId").textContent = p.patient_id;
+            document.getElementById("patientProfileDetails").innerHTML = `
+                <div><strong>DOB:</strong> ${p.dob || "Not specified"} &bull; <strong>Gender:</strong> ${p.gender || "Unspecified"} &bull; <strong>Emergency:</strong> ${p.emergency_contact || "None"}</div>
+                <div style="margin-top: 4px;"><strong>Clinical / Medical Notes:</strong> ${p.medical_notes || "None entered."}</div>
+            `;
+        }
+    } catch (e) {
+        console.warn("Could not load patient profile:", e);
+    }
+
+    // 2. Fetch & display access grants
+    try {
+        const grantsResp = await fetch(`${API_BASE}/patient/access-grants`, { headers: getAuthHeaders() });
+        const grantsBody = document.getElementById("patientGrantsTableBody");
+        if (grantsResp.ok && grantsBody) {
+            const data = await grantsResp.json();
+            const grants = data.grants || [];
+            if (!grants.length) {
+                grantsBody.innerHTML = `<tr><td colspan="6" class="text-center">No doctor permissions granted yet. Choose a doctor below to share your screening reports.</td></tr>`;
+            } else {
+                grantsBody.innerHTML = grants.map(g => {
+                    const isGranted = (g.status === "granted");
+                    const statusClass = isGranted ? "granted" : "revoked";
+                    const dateStr = g.granted_at ? g.granted_at.replace("T", " ").substring(0, 16) : "—";
+                    const actionBtn = isGranted
+                        ? `<button type="button" class="btn-portal-small revoke" onclick="revokeDoctorPermission('${g.doctor_id}')">Revoke Access</button>`
+                        : `<span style="color: #94a3b8; font-size: 0.8rem;">Revoked</span>`;
+
+                    return `<tr>
+                        <td><strong>Dr. ${g.doctor_name || "Doctor"}</strong></td>
+                        <td><code>${g.doctor_id}</code></td>
+                        <td>${g.specialization || "Neurology"}</td>
+                        <td>${dateStr}</td>
+                        <td><span class="portal-status-pill ${statusClass}">${g.status.toUpperCase()}</span></td>
+                        <td>${actionBtn}</td>
+                    </tr>`;
+                }).join("");
+            }
+        }
+    } catch (e) {
+        console.warn("Could not load access grants:", e);
+    }
+
+    // 3. Fetch verified doctors for dropdown
+    try {
+        const docResp = await fetch(`${API_BASE}/patient/doctors`, { headers: getAuthHeaders() });
+        const selectDoc = document.getElementById("selectDoctorToGrant");
+        if (docResp.ok && selectDoc) {
+            const docData = await docResp.json();
+            const docs = docData.doctors || [];
+            if (!docs.length) {
+                selectDoc.innerHTML = `<option value="">No verified doctors currently registered</option>`;
+            } else {
+                selectDoc.innerHTML = `<option value="">-- Choose a Verified Doctor --</option>` +
+                    docs.map(d => `<option value="${d.doctor_id}">Dr. ${d.full_name} (${d.specialization}) - ${d.doctor_id}</option>`).join("");
+            }
+        }
+    } catch (e) {
+        console.warn("Could not load doctors list:", e);
+    }
+
+    // 4. Fetch personal screening history
+    try {
+        const histResp = await fetch(`${API_BASE}/history`, { headers: getAuthHeaders() });
+        const histBody = document.getElementById("patientHistoryTableBody");
+        if (histResp.ok && histBody) {
+            const data = await histResp.json();
+            const items = data.analyses || [];
+            if (!items.length) {
+                histBody.innerHTML = `<tr><td colspan="6" class="text-center">No personal screenings on record yet. Complete a speech screening above to save results.</td></tr>`;
+            } else {
+                histBody.innerHTML = items.map(item => {
+                    const isTyp = (item.prediction === "CN");
+                    const dateStr = item.created_at ? item.created_at.replace("T", " ").substring(0, 16) : "—";
+                    const badgeCls = isTyp ? "badge-cn" : "badge-ad";
+                    const resTxt = isTyp ? "Typical Voice Pattern" : "Cognitive Changes Pattern";
+
+                    return `<tr>
+                        <td>${dateStr}</td>
+                        <td><b>${item.passage_task || "General Speech"}</b></td>
+                        <td>${item.device_type || "Unspecified"} (${item.environment || "Unspecified"})</td>
+                        <td><span class="badge ${badgeCls}">${resTxt}</span></td>
+                        <td>${item.quality_status || "Good"}</td>
+                        <td>
+                            <a href="${API_BASE}/history/${item.id}/report" target="_blank" class="btn-portal-small view">
+                                Download PDF
+                            </a>
+                        </td>
+                    </tr>`;
+                }).join("");
+            }
+        }
+    } catch (e) {
+        console.warn("Could not load patient history:", e);
+    }
+
+    // 5. Fetch cryptographic audit trail (Phase 4)
+    loadPatientAuditTrail();
+}
+
+document.getElementById("submitGrantAccessBtn")?.addEventListener("click", async () => {
+    const doctorId = document.getElementById("selectDoctorToGrant")?.value;
+    const notes = document.getElementById("grantConsentNotes")?.value || "";
+    const msgSpan = document.getElementById("grantStatusMessage");
+
+    if (!doctorId) {
+        if (msgSpan) {
+            msgSpan.style.color = "#f87171";
+            msgSpan.textContent = "Please select a doctor to grant consent.";
+        }
+        return;
+    }
+
+    try {
+        const resp = await fetch(`${API_BASE}/patient/access-grants`, {
+            method: "POST",
+            headers: {
+                "Content-Type": "application/json",
+                ...getAuthHeaders()
+            },
+            body: JSON.stringify({ doctor_id: doctorId, notes })
+        });
+        const data = await resp.json();
+        if (resp.ok) {
+            if (msgSpan) {
+                msgSpan.style.color = "#4ade80";
+                msgSpan.textContent = data.message || "Access granted!";
+            }
+            loadPatientPortal();
+        } else {
+            if (msgSpan) {
+                msgSpan.style.color = "#f87171";
+                msgSpan.textContent = data.detail || "Could not grant access.";
+            }
+        }
+    } catch (err) {
+        if (msgSpan) {
+            msgSpan.style.color = "#f87171";
+            msgSpan.textContent = "Request failed.";
+        }
+    }
+});
+
+async function revokeDoctorPermission(doctorId) {
+    if (!confirm(`Are you sure you want to revoke screening access for doctor ${doctorId}?`)) return;
+    try {
+        const resp = await fetch(`${API_BASE}/patient/access-grants/${doctorId}`, {
+            method: "DELETE",
+            headers: getAuthHeaders()
+        });
+        if (resp.ok) {
+            loadPatientPortal();
+        } else {
+            alert("Could not revoke access.");
+        }
+    } catch {
+        alert("Request failed.");
+    }
+}
+window.revokeDoctorPermission = revokeDoctorPermission;
+
+// -------------------------------------------------------------
+// C. Doctor Dashboard Implementation
+// -------------------------------------------------------------
+async function loadDoctorDashboard() {
+    if (!authToken || !authUser || authUser.role !== "doctor") {
+        const banner = document.getElementById("doctorProfileDetails");
+        if (banner) {
+            banner.innerHTML = `
+                <div style="background: rgba(239,68,68,0.15); border: 1px solid rgba(239,68,68,0.3); padding: 14px; border-radius: 8px; color: #fca5a5;">
+                    🔒 <strong>Doctor Sign-In Required:</strong> Please log in or register a doctor account to access the clinician workspace and view authorized patient speech screenings.
+                    <div style="margin-top: 10px;">
+                        <button type="button" class="btn-auth-action" onclick="document.getElementById('openAuthModalBtn')?.click()">Log In as Doctor</button>
+                    </div>
+                </div>
+            `;
+        }
+        return;
+    }
+
+    // 1. Fetch & display Doctor profile
+    try {
+        const profResp = await fetch(`${API_BASE}/doctor/profile`, { headers: getAuthHeaders() });
+        if (profResp.ok) {
+            const data = await profResp.json();
+            const d = data.profile;
+            document.getElementById("doctorDisplayName").textContent = `Dr. ${d.full_name || authUser.username}`;
+            document.getElementById("doctorDisplayId").textContent = d.doctor_id;
+            document.getElementById("doctorProfileDetails").innerHTML = `
+                <div><strong>Medical License:</strong> ${d.license_number || "Verified"} &bull; <strong>Specialization:</strong> ${d.specialization || "Neurology"}</div>
+                <div style="margin-top: 4px;"><strong>Hospital / Clinic:</strong> ${d.hospital_clinic || "University Clinical Center"}</div>
+            `;
+        }
+    } catch (e) {
+        console.warn("Could not load doctor profile:", e);
+    }
+
+    // 2. Fetch authorized patients
+    try {
+        const patResp = await fetch(`${API_BASE}/doctor/patients`, { headers: getAuthHeaders() });
+        const patBody = document.getElementById("doctorPatientsTableBody");
+        if (patResp.ok && patBody) {
+            const data = await patResp.json();
+            const patients = data.patients || [];
+            if (!patients.length) {
+                patBody.innerHTML = `<tr><td colspan="6" class="text-center">No patients have granted consent to your doctor account yet. Patients can grant consent from their portal using your ID: <code>${authUser.doctor_id}</code>.</td></tr>`;
+            } else {
+                patBody.innerHTML = patients.map(p => {
+                    const grantedDate = p.granted_at ? p.granted_at.replace("T", " ").substring(0, 10) : "—";
+                    return `<tr>
+                        <td><code>${p.patient_id}</code></td>
+                        <td><strong>${p.full_name}</strong></td>
+                        <td>${p.dob || "—"}</td>
+                        <td>${p.total_screenings || 0}</td>
+                        <td>${grantedDate}</td>
+                        <td>
+                            <button type="button" class="btn-portal-small view" onclick="inspectDoctorPatient('${p.patient_id}', '${p.full_name.replace(/'/g, "\\'")}')">
+                                Review Screenings &rarr;
+                            </button>
+                        </td>
+                    </tr>`;
+                }).join("");
+            }
+        }
+    } catch (e) {
+        console.warn("Could not load doctor patients:", e);
+    }
+
+    // 3. Fetch clinician cryptographic access log (Phase 4)
+    loadDoctorAuditTrail();
+}
+
+async function inspectDoctorPatient(patientId, patientName) {
+    const section = document.getElementById("doctorPatientReviewSection");
+    const title = document.getElementById("doctorSelectedPatientTitle");
+    const tableBody = document.getElementById("doctorPatientScreeningsTableBody");
+
+    if (!section || !tableBody) return;
+    section.classList.remove("hidden");
+    title.innerHTML = `Screenings for ${patientName} (<code>${patientId}</code>) <button type="button" class="btn-portal-small view" style="margin-left: 12px; font-size: 0.82rem;" onclick="openDoctorPatientCompare('${patientId}')">&#x1F4CA; Compare Longitudinal Trends &rarr;</button>`;
+    tableBody.innerHTML = `<tr><td colspan="6" class="text-center">Loading patient screenings...</td></tr>`;
+
+    try {
+        const resp = await fetch(`${API_BASE}/doctor/patients/${patientId}/analyses`, {
+            headers: getAuthHeaders()
+        });
+        if (!resp.ok) {
+            throw new Error("Could not retrieve patient records.");
+        }
+        const data = await resp.json();
+        const analyses = data.analyses || [];
+
+        if (!analyses.length) {
+            tableBody.innerHTML = `<tr><td colspan="6" class="text-center">No screenings recorded for this patient yet.</td></tr>`;
+            return;
+        }
+
+        tableBody.innerHTML = analyses.map(item => {
+            const isTyp = (item.prediction === "CN");
+            const badgeCls = isTyp ? "badge-cn" : "badge-ad";
+            const resTxt = isTyp ? "Typical Voice Pattern" : "Cognitive Changes Pattern";
+            const dateStr = item.created_at ? item.created_at.replace("T", " ").substring(0, 16) : "—";
+
+            return `<tr>
+                <td>${dateStr}</td>
+                <td><b>${item.passage_task || "General Reading"}</b></td>
+                <td>${item.device_type || "Unspecified"} (${item.environment || "Unspecified"})</td>
+                <td><span class="badge ${badgeCls}">${resTxt}</span></td>
+                <td>${item.quality_status || "Good"}</td>
+                <td>
+                    <button type="button" class="btn-portal-small view" onclick="downloadAuthorizedReport('${patientId}', ${item.id})">
+                        Download Clinical PDF
+                    </button>
+                </td>
+            </tr>`;
+        }).join("");
+
+        section.scrollIntoView({ behavior: "smooth" });
+    } catch (err) {
+        tableBody.innerHTML = `<tr><td colspan="6" class="text-center" style="color: #f87171;">Failed to load patient records: ${err.message}</td></tr>`;
+    }
+}
+window.inspectDoctorPatient = inspectDoctorPatient;
+
+async function downloadAuthorizedReport(patientId, analysisId) {
+    try {
+        const resp = await fetch(`${API_BASE}/doctor/patients/${patientId}/analyses/${analysisId}/report`, {
+            headers: getAuthHeaders()
+        });
+        if (!resp.ok) {
+            alert("Could not download report: Access forbidden or expired.");
+            return;
+        }
+        const blob = await resp.blob();
+        const url = window.URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = `Patient_${patientId}_Analysis_${analysisId}.pdf`;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        window.URL.revokeObjectURL(url);
+    } catch {
+        alert("Failed to download PDF report.");
+    }
+}
+window.downloadAuthorizedReport = downloadAuthorizedReport;
+
+// Initialize Auth state on page load
+updateAuthUI();
+

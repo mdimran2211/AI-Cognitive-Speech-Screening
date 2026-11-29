@@ -27,8 +27,8 @@ navItems.forEach(item => {
     }
 });
 
-if (navItems.length !== 10) {
-    throw new Error(`Expected 10 nav items, found ${navItems.length}`);
+if (navItems.length !== 12) {
+    throw new Error(`Expected 12 nav items, found ${navItems.length}`);
 }
 console.log("  => All nav item href and data-tab attributes match. [PASS]");
 
@@ -44,8 +44,8 @@ panes.forEach(pane => {
     console.log(`  - Pane: #${pane.id} [classes: ${pane.classes.join(" ")}]`);
 });
 
-if (panes.length !== 10) {
-    throw new Error(`Expected 10 tab panes, found ${panes.length}`);
+if (panes.length !== 12) {
+    throw new Error(`Expected 12 tab panes, found ${panes.length}`);
 }
 
 navItems.forEach(item => {
@@ -196,7 +196,7 @@ const navCode = jsContent.substring(navCodeStart, navCodeEnd);
 // Wrap and evaluate in mock scope
 const runNavCode = new Function(
     "document", "window", "_mockNavItems", "_mockTabPanes", "breadcrumbPage", "breadcrumbSection",
-    "loadHistory", "populateCompareSelectors", "loadModelEval", "loadDatasetInfo", "loadSettings", "checkSystemHealth",
+    "loadHistory", "populateCompareSelectors", "loadModelEval", "loadDatasetInfo", "loadSettings", "checkSystemHealth", "loadPatientPortal", "loadDoctorDashboard",
     navCode
 );
 
@@ -206,7 +206,9 @@ const calls = {
     loadModelEval: 0,
     loadDatasetInfo: 0,
     loadSettings: 0,
-    checkSystemHealth: 0
+    checkSystemHealth: 0,
+    loadPatientPortal: 0,
+    loadDoctorDashboard: 0
 };
 
 runNavCode(
@@ -221,7 +223,9 @@ runNavCode(
     () => { calls.loadModelEval++; },
     () => { calls.loadDatasetInfo++; },
     () => { calls.loadSettings++; },
-    () => { calls.checkSystemHealth++; }
+    () => { calls.checkSystemHealth++; },
+    () => { calls.loadPatientPortal++; },
+    () => { calls.loadDoctorDashboard++; }
 );
 
 console.log("  => Tab navigation code loaded and attached event listeners successfully.");

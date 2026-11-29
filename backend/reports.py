@@ -116,6 +116,18 @@ def generate_pdf_report(analysis: Dict[str, Any]) -> bytes:
             Paragraph(str(created_at).replace("T", " ")[:19], body_style),
             Paragraph("<b>Audio Quality:</b>", body_style),
             Paragraph(str(analysis.get("quality_status", "Clear")), body_style),
+        ],
+        [
+            Paragraph("<b>Recording Device:</b>", body_style),
+            Paragraph(str(analysis.get("device_type", "Unspecified")), body_style),
+            Paragraph("<b>Environment:</b>", body_style),
+            Paragraph(str(analysis.get("environment", "Unspecified")), body_style),
+        ],
+        [
+            Paragraph("<b>Speech Task:</b>", body_style),
+            Paragraph(str(analysis.get("passage_task", "Unspecified")), body_style),
+            Paragraph("<b>Patient ID:</b>", body_style),
+            Paragraph(str(analysis.get("patient_id") or "Unassigned / Legacy"), body_style),
         ]
     ]
 

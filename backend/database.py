@@ -1,11 +1,13 @@
 import json
+import os
 import sqlite3
 from datetime import datetime
 from pathlib import Path
 from typing import Dict, Any, List, Optional
 
 BASE_DIR = Path(__file__).resolve().parent
-DB_PATH = BASE_DIR / "outputs" / "analysis_history.db"
+DATA_DIR = Path(os.environ.get("DATA_DIR") or os.environ.get("PERSISTENT_STORAGE_DIR") or (BASE_DIR / "outputs"))
+DB_PATH = DATA_DIR / "analysis_history.db"
 
 
 def get_connection() -> sqlite3.Connection:
@@ -31,13 +33,93 @@ def init_db():
                 feedback TEXT DEFAULT '',
                 features_json TEXT DEFAULT '{}',
                 speech_visuals_json TEXT DEFAULT '{}',
-                created_at TEXT NOT NULL
+                created_at TEXT NOT NULL,
+                device_type TEXT DEFAULT 'Unspecified',
+                environment TEXT DEFAULT 'Unspecified',
+                passage_task TEXT DEFAULT 'Unspecified',
+                patient_id TEXT DEFAULT NULL,
+                session_metadata_json TEXT DEFAULT '{}'
             )
         """)
+
+        # Safe migration for existing databases: check and add missing columns
+        cursor.execute("PRAGMA table_info(analyses)")
+        existing_cols = {row["name"] for row in cursor.fetchall()}
+        migration_cols = {
+            "device_type": "TEXT DEFAULT 'Unspecified'",
+            "environment": "TEXT DEFAULT 'Unspecified'",
+            "passage_task": "TEXT DEFAULT 'Unspecified'",
+            "patient_id": "TEXT DEFAULT NULL",
+            "session_metadata_json": "TEXT DEFAULT '{}'"
+        }
+        for col_name, col_def in migration_cols.items():
+            if col_name not in existing_cols:
+                cursor.execute(f"ALTER TABLE analyses ADD COLUMN {col_name} {col_def}")
+
         cursor.execute("""
             CREATE TABLE IF NOT EXISTS settings (
                 key TEXT PRIMARY KEY,
                 value TEXT NOT NULL
+            )
+        """)
+
+        # Users table (Phase 2: Authentication & RBAC)
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS users (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                username TEXT UNIQUE NOT NULL,
+                email TEXT UNIQUE NOT NULL,
+                password_hash TEXT NOT NULL,
+                role TEXT NOT NULL,
+                is_active INTEGER DEFAULT 1,
+                created_at TEXT NOT NULL
+            )
+        """)
+
+        # Patient profiles
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS patient_profiles (
+                patient_id TEXT PRIMARY KEY,
+                user_id INTEGER UNIQUE NOT NULL,
+                full_name TEXT NOT NULL,
+                dob TEXT DEFAULT '',
+                gender TEXT DEFAULT '',
+                contact_phone TEXT DEFAULT '',
+                emergency_contact TEXT DEFAULT '',
+                medical_notes TEXT DEFAULT '',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+            )
+        """)
+
+        # Doctor profiles
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS doctor_profiles (
+                doctor_id TEXT PRIMARY KEY,
+                user_id INTEGER UNIQUE NOT NULL,
+                full_name TEXT NOT NULL,
+                license_number TEXT NOT NULL,
+                specialization TEXT DEFAULT 'Neurology / Cognitive Assessment',
+                hospital_clinic TEXT DEFAULT '',
+                is_verified INTEGER DEFAULT 0,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+            )
+        """)
+
+        # Patient-Controlled Doctor Access Grants & Revocations
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS doctor_patient_access (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                patient_id TEXT NOT NULL,
+                doctor_id TEXT NOT NULL,
+                status TEXT NOT NULL, -- 'granted', 'revoked'
+                granted_at TEXT NOT NULL,
+                revoked_at TEXT DEFAULT NULL,
+                notes TEXT DEFAULT '',
+                UNIQUE(patient_id, doctor_id)
             )
         """)
         # Default settings if not already set
@@ -60,23 +142,32 @@ def save_analysis(
     ad_score: float,
     quality_status: str,
     features_dict: Optional[Dict[str, Any]] = None,
-    visuals_dict: Optional[Dict[str, Any]] = None
+    visuals_dict: Optional[Dict[str, Any]] = None,
+    device_type: str = "Unspecified",
+    environment: str = "Unspecified",
+    passage_task: str = "Unspecified",
+    patient_id: Optional[str] = None,
+    notes: str = "",
+    session_metadata: Optional[Dict[str, Any]] = None
 ) -> int:
     init_db()
     now_str = datetime.now().isoformat()
     features_str = json.dumps(features_dict or {})
     visuals_str = json.dumps(visuals_dict or {})
+    session_metadata_str = json.dumps(session_metadata or {})
 
     with get_connection() as conn:
         cursor = conn.cursor()
         cursor.execute("""
             INSERT INTO analyses (
                 filename, duration_seconds, prediction, cn_score, ad_score,
-                quality_status, features_json, speech_visuals_json, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                quality_status, features_json, speech_visuals_json, created_at,
+                device_type, environment, passage_task, patient_id, notes, session_metadata_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """, (
             filename, duration_seconds, prediction, cn_score, ad_score,
-            quality_status, features_str, visuals_str, now_str
+            quality_status, features_str, visuals_str, now_str,
+            device_type, environment, passage_task, patient_id, notes, session_metadata_str
         ))
         conn.commit()
         return cursor.lastrowid
@@ -86,17 +177,27 @@ def get_analyses(
     search: str = "",
     sort_by: str = "date_desc",
     date_from: Optional[str] = None,
-    date_to: Optional[str] = None
+    date_to: Optional[str] = None,
+    patient_id: Optional[str] = None
 ) -> List[Dict[str, Any]]:
     init_db()
     with get_connection() as conn:
         cursor = conn.cursor()
-        query = "SELECT id, filename, duration_seconds, prediction, cn_score, ad_score, quality_status, notes, feedback, created_at FROM analyses WHERE 1=1"
+        query = ("SELECT id, filename, duration_seconds, prediction, cn_score, ad_score, "
+                 "quality_status, notes, feedback, created_at, device_type, environment, "
+                 "passage_task, patient_id, session_metadata_json FROM analyses WHERE 1=1")
         params = []
 
+        if patient_id is not None:
+            if patient_id == "legacy":
+                query += " AND patient_id IS NULL"
+            else:
+                query += " AND patient_id = ?"
+                params.append(patient_id)
+
         if search:
-            query += " AND (filename LIKE ? OR notes LIKE ?)"
-            params.extend([f"%{search}%", f"%{search}%"])
+            query += " AND (filename LIKE ? OR notes LIKE ? OR passage_task LIKE ? OR environment LIKE ?)"
+            params.extend([f"%{search}%", f"%{search}%", f"%{search}%", f"%{search}%"])
 
         if date_from:
             query += " AND created_at >= ?"
@@ -133,6 +234,7 @@ def get_analysis_by_id(analysis_id: int) -> Optional[Dict[str, Any]]:
         res = dict(row)
         res["features"] = json.loads(res.get("features_json") or "{}")
         res["speech_visuals"] = json.loads(res.get("speech_visuals_json") or "{}")
+        res["session_metadata"] = json.loads(res.get("session_metadata_json") or "{}")
         return res
 
 
@@ -188,3 +290,332 @@ def update_settings(settings: Dict[str, str]) -> Dict[str, str]:
             """, (str(k), str(v)))
         conn.commit()
     return get_settings()
+
+
+# ---------------------------------------------------------------------------
+# Phase 2: Users, Profiles & Role-Based Access Control Functions
+# ---------------------------------------------------------------------------
+import secrets
+
+
+def generate_unique_id(prefix: str) -> str:
+    """Generate a clean research ID like PAT-8A4F1C or DOC-3B9D2E."""
+    token = secrets.token_hex(4).upper()
+    return f"{prefix}-{token}"
+
+
+def create_user(username: str, email: str, password_hash: str, role: str) -> int:
+    init_db()
+    now_str = datetime.now().isoformat()
+    with get_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute("""
+            INSERT INTO users (username, email, password_hash, role, created_at)
+            VALUES (?, ?, ?, ?, ?)
+        """, (username.strip().lower(), email.strip().lower(), password_hash, role, now_str))
+        conn.commit()
+        return cursor.lastrowid
+
+
+def get_user_by_username(username: str) -> Optional[Dict[str, Any]]:
+    init_db()
+    with get_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute("SELECT * FROM users WHERE username = ?", (username.strip().lower(),))
+        row = cursor.fetchone()
+        return dict(row) if row else None
+
+
+def get_user_by_email(email: str) -> Optional[Dict[str, Any]]:
+    init_db()
+    with get_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute("SELECT * FROM users WHERE email = ?", (email.strip().lower(),))
+        row = cursor.fetchone()
+        return dict(row) if row else None
+
+
+def get_user_by_id(user_id: int) -> Optional[Dict[str, Any]]:
+    init_db()
+    with get_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute("SELECT * FROM users WHERE id = ?", (user_id,))
+        row = cursor.fetchone()
+        return dict(row) if row else None
+
+
+def create_patient_profile(
+    user_id: int,
+    full_name: str,
+    dob: str = "",
+    gender: str = "",
+    contact_phone: str = "",
+    emergency_contact: str = "",
+    medical_notes: str = ""
+) -> str:
+    init_db()
+    now_str = datetime.now().isoformat()
+    patient_id = generate_unique_id("PAT")
+    with get_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute("""
+            INSERT INTO patient_profiles (
+                patient_id, user_id, full_name, dob, gender,
+                contact_phone, emergency_contact, medical_notes, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """, (
+            patient_id, user_id, full_name.strip(), dob, gender,
+            contact_phone, emergency_contact, medical_notes, now_str, now_str
+        ))
+        conn.commit()
+        return patient_id
+
+
+def get_patient_profile_by_user_id(user_id: int) -> Optional[Dict[str, Any]]:
+    init_db()
+    with get_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute("SELECT * FROM patient_profiles WHERE user_id = ?", (user_id,))
+        row = cursor.fetchone()
+        return dict(row) if row else None
+
+
+def get_patient_profile_by_patient_id(patient_id: str) -> Optional[Dict[str, Any]]:
+    init_db()
+    with get_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute("SELECT * FROM patient_profiles WHERE patient_id = ?", (patient_id,))
+        row = cursor.fetchone()
+        return dict(row) if row else None
+
+
+def update_patient_profile(patient_id: str, data: Dict[str, Any]) -> bool:
+    init_db()
+    now_str = datetime.now().isoformat()
+    fields = ["full_name", "dob", "gender", "contact_phone", "emergency_contact", "medical_notes"]
+    updates = []
+    params = []
+    for f in fields:
+        if f in data:
+            updates.append(f"{f} = ?")
+            params.append(data[f])
+    if not updates:
+        return False
+    updates.append("updated_at = ?")
+    params.append(now_str)
+    params.append(patient_id)
+
+    with get_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute(f"UPDATE patient_profiles SET {', '.join(updates)} WHERE patient_id = ?", params)
+        conn.commit()
+        return cursor.rowcount > 0
+
+
+def create_doctor_profile(
+    user_id: int,
+    full_name: str,
+    license_number: str,
+    specialization: str = "Neurology / Cognitive Assessment",
+    hospital_clinic: str = ""
+) -> str:
+    init_db()
+    now_str = datetime.now().isoformat()
+    doctor_id = generate_unique_id("DOC")
+    with get_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute("""
+            INSERT INTO doctor_profiles (
+                doctor_id, user_id, full_name, license_number, specialization,
+                hospital_clinic, is_verified, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)
+        """, (
+            doctor_id, user_id, full_name.strip(), license_number.strip(),
+            specialization.strip(), hospital_clinic.strip(), now_str, now_str
+        ))
+        conn.commit()
+        return doctor_id
+
+
+def get_doctor_profile_by_user_id(user_id: int) -> Optional[Dict[str, Any]]:
+    init_db()
+    with get_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute("SELECT * FROM doctor_profiles WHERE user_id = ?", (user_id,))
+        row = cursor.fetchone()
+        return dict(row) if row else None
+
+
+def get_doctor_profile_by_doctor_id(doctor_id: str) -> Optional[Dict[str, Any]]:
+    init_db()
+    with get_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute("SELECT * FROM doctor_profiles WHERE doctor_id = ?", (doctor_id,))
+        row = cursor.fetchone()
+        return dict(row) if row else None
+
+
+def list_doctors() -> List[Dict[str, Any]]:
+    init_db()
+    with get_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute("""
+            SELECT d.doctor_id, d.full_name, d.specialization, d.hospital_clinic, d.is_verified, u.email
+            FROM doctor_profiles d
+            JOIN users u ON d.user_id = u.id
+            WHERE u.is_active = 1
+            ORDER BY d.full_name ASC
+        """)
+        rows = cursor.fetchall()
+        return [dict(row) for row in rows]
+
+
+def grant_doctor_access(patient_id: str, doctor_id: str, notes: str = "") -> bool:
+    """Grant patient-controlled access to a specific doctor."""
+    init_db()
+    now_str = datetime.now().isoformat()
+    with get_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute("""
+            INSERT INTO doctor_patient_access (patient_id, doctor_id, status, granted_at, revoked_at, notes)
+            VALUES (?, ?, 'granted', ?, NULL, ?)
+            ON CONFLICT(patient_id, doctor_id) DO UPDATE SET
+                status = 'granted',
+                granted_at = excluded.granted_at,
+                revoked_at = NULL,
+                notes = excluded.notes
+        """, (patient_id, doctor_id, now_str, notes))
+        conn.commit()
+        return True
+
+
+def revoke_doctor_access(patient_id: str, doctor_id: str) -> bool:
+    """Revoke doctor access to patient records."""
+    init_db()
+    now_str = datetime.now().isoformat()
+    with get_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute("""
+            UPDATE doctor_patient_access
+            SET status = 'revoked', revoked_at = ?
+            WHERE patient_id = ? AND doctor_id = ?
+        """, (now_str, patient_id, doctor_id))
+        conn.commit()
+        return cursor.rowcount > 0
+
+
+def check_doctor_patient_access(doctor_id: str, patient_id: str) -> bool:
+    """Check whether a doctor currently holds an active 'granted' permission from a patient."""
+    init_db()
+    with get_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute("""
+            SELECT status FROM doctor_patient_access
+            WHERE doctor_id = ? AND patient_id = ? AND status = 'granted'
+        """, (doctor_id, patient_id))
+        row = cursor.fetchone()
+        return row is not None
+
+
+def get_patient_access_grants(patient_id: str) -> List[Dict[str, Any]]:
+    """List all access grants and statuses for a given patient."""
+    init_db()
+    with get_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute("""
+            SELECT a.id, a.doctor_id, a.status, a.granted_at, a.revoked_at, a.notes,
+                   d.full_name as doctor_name, d.specialization, d.hospital_clinic
+            FROM doctor_patient_access a
+            JOIN doctor_profiles d ON a.doctor_id = d.doctor_id
+            WHERE a.patient_id = ?
+            ORDER BY a.granted_at DESC
+        """, (patient_id,))
+        rows = cursor.fetchall()
+        return [dict(row) for row in rows]
+
+
+def get_doctor_authorized_patients(doctor_id: str) -> List[Dict[str, Any]]:
+    """List all patients who have granted active access to this doctor."""
+    init_db()
+    with get_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute("""
+            SELECT p.patient_id, p.full_name, p.dob, p.gender, p.medical_notes,
+                   a.granted_at, a.notes as grant_notes,
+                   (SELECT COUNT(*) FROM analyses WHERE patient_id = p.patient_id) as total_screenings,
+                   (SELECT MAX(created_at) FROM analyses WHERE patient_id = p.patient_id) as last_screening_date
+            FROM doctor_patient_access a
+            JOIN patient_profiles p ON a.patient_id = p.patient_id
+            WHERE a.doctor_id = ? AND a.status = 'granted'
+            ORDER BY p.full_name ASC
+        """, (doctor_id,))
+        rows = cursor.fetchall()
+        return [dict(row) for row in rows]
+
+
+def verify_doctor(doctor_id: str) -> bool:
+    """Set is_verified = 1 for a doctor. Admin-only operation."""
+    init_db()
+    with get_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            "UPDATE doctor_profiles SET is_verified = 1 WHERE doctor_id = ?",
+            (doctor_id,)
+        )
+        conn.commit()
+        return cursor.rowcount > 0
+
+
+# ---------------------------------------------------------------------------
+# Phase 3: Longitudinal Data Functions
+# ---------------------------------------------------------------------------
+
+def get_patient_sessions_chronological(patient_id: str) -> List[Dict[str, Any]]:
+    """Return all analyses for a patient ordered chronologically (oldest first)."""
+    init_db()
+    with get_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute("""
+            SELECT id, filename, duration_seconds, prediction, cn_score, ad_score,
+                   quality_status, created_at, device_type, environment,
+                   passage_task, session_metadata_json, features_json
+            FROM analyses
+            WHERE patient_id = ?
+            ORDER BY created_at ASC
+        """, (patient_id,))
+        rows = cursor.fetchall()
+        result = []
+        for row in rows:
+            d = dict(row)
+            d["features"] = json.loads(d.pop("features_json") or "{}")
+            d["session_metadata"] = json.loads(d.pop("session_metadata_json") or "{}")
+            result.append(d)
+        return result
+
+
+def get_sessions_by_ids(analysis_ids: List[int], patient_id: str) -> List[Dict[str, Any]]:
+    """Return specific sessions by ID, enforcing patient_id ownership."""
+    if not analysis_ids:
+        return []
+    init_db()
+    with get_connection() as conn:
+        cursor = conn.cursor()
+        placeholders = ",".join("?" * len(analysis_ids))
+        params = list(analysis_ids) + [patient_id]
+        cursor.execute(f"""
+            SELECT id, filename, duration_seconds, prediction, cn_score, ad_score,
+                   quality_status, created_at, device_type, environment,
+                   passage_task, session_metadata_json, features_json
+            FROM analyses
+            WHERE id IN ({placeholders}) AND patient_id = ?
+            ORDER BY created_at ASC
+        """, params)
+        rows = cursor.fetchall()
+        result = []
+        for row in rows:
+            d = dict(row)
+            d["features"] = json.loads(d.pop("features_json") or "{}")
+            d["session_metadata"] = json.loads(d.pop("session_metadata_json") or "{}")
+            result.append(d)
+        return result
+
