@@ -252,7 +252,16 @@ class TestAuthAndRBAC(unittest.TestCase):
             api.get_history_detail(analysis_id=rec_id, current_user=doc_dict)
         self.assertEqual(ctx.exception.status_code, 403)
 
-        # Step 6b: Patient Charlie GRANTS access to Dr. Scully
+        # Step 6b: Unverified doctor cannot be granted active clinical access -> 403
+        with self.assertRaises(HTTPException) as ctx_unv:
+            api.create_patient_access_grant(
+                api.GrantAccessRequest(doctor_id=doc_id, notes="Attempt before admin verification"),
+                current_user=pat_dict
+            )
+        self.assertEqual(ctx_unv.exception.status_code, 403)
+
+        # Admin verifies Dr. Scully, then Patient Charlie GRANTS access
+        database.verify_doctor(doc_id)
         grant_res = api.create_patient_access_grant(
             api.GrantAccessRequest(doctor_id=doc_id, notes="Authorized for 6-month cognitive monitoring"),
             current_user=pat_dict
@@ -387,6 +396,9 @@ class TestAuthAndRBAC(unittest.TestCase):
         with self.assertRaises(HTTPException) as ctx:
             api.get_authorized_patient_analyses(patient_id=pat_id, current_user=doc_auth_user)
         self.assertEqual(ctx.exception.status_code, 403)
+
+        # Admin verifies doctor before patient grants access
+        database.verify_doctor(doc_id)
 
         # Patient grants access
         grant_result = api.create_patient_access_grant(

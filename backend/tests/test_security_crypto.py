@@ -226,7 +226,15 @@ def test_10_doctor_consent_decryption():
     secret_pdf = b"Medical Report for Doctor Review"
     crypto_module.store_encrypted_artifact("report", aid, secret_pdf, patient_id=pat["patient_id"])
 
-    # Consented doctor decrypts successfully
+    # Unverified doctor is blocked even if grant exists
+    try:
+        crypto_module.retrieve_decrypted_artifact("report", aid, requesting_user=doc_consented)
+        assert False, "Unverified doctor should be blocked from decryption"
+    except PermissionError:
+        pass
+
+    # Verify doctor, now consented doctor decrypts successfully
+    db_module.verify_doctor(doc_consented["doctor_id"])
     data = crypto_module.retrieve_decrypted_artifact("report", aid, requesting_user=doc_consented)
     assert data == secret_pdf
 
@@ -243,6 +251,7 @@ def test_11_revoked_doctor_decryption_blocked():
     pat = _register_patient("pat_revoke_dec", "pat_revoke_dec@test.com")
     doc = _register_doctor("dr_to_revoke", "dr_to_revoke@hospital.com")
 
+    db_module.verify_doctor(doc["doctor_id"])
     db_module.grant_doctor_access(pat["patient_id"], doc["doctor_id"])
     aid = db_module.save_analysis(
         filename="revoke_test.wav", duration_seconds=20.0,

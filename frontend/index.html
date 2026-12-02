@@ -49,6 +49,9 @@
                 <a class="nav-item" href="#doctor" data-tab="doctor" id="tabNavDoctor">
                     <span class="nav-icon" aria-hidden="true">🩺</span> Doctor Dashboard
                 </a>
+                <a class="nav-item" href="#admin" data-tab="admin" id="tabNavAdmin" style="display:none;">
+                    <span class="nav-icon" aria-hidden="true">🛡️</span> Admin Console
+                </a>
             </nav>
 
             <div class="nav-label" id="navLabelTools">RESEARCH &amp; TOOLS</div>
@@ -414,7 +417,7 @@
                                         <strong>Important Health Notice</strong>
                                     </div>
                                     <p>
-                                        This screening tool is an experimental system and cannot diagnose, confirm, or rule out Alzheimer's disease, dementia, or any other health condition. Many everyday factors—including microphone quality, tiredness, accent, or background noise—can affect voice patterns.
+                                        AI-generated screening results are intended for clinical decision support and research purposes. They are not a medical diagnosis. Final interpretation and diagnosis must be performed by a qualified healthcare professional. Many everyday factors—including microphone quality, tiredness, accent, or background noise—can affect voice patterns.
                                     </p>
                                     <p class="caution-action">
                                         If you or a loved one are concerned about memory, thinking, or speech, please consult a qualified doctor or healthcare professional for proper medical evaluation.
@@ -788,9 +791,14 @@
                     <div id="longitudinalResultsSection" class="hidden">
                         <!-- Delta Summary Table -->
                         <div class="panel" style="margin-bottom: 22px;">
-                            <h3 style="font-size: 1.1rem; margin-bottom: 12px; display: flex; align-items: center; gap: 8px;">
-                                <span>&#x1F4CA;</span> Longitudinal Acoustic &amp; Linguistic Deltas
-                            </h3>
+                            <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 12px;">
+                                <h3 style="font-size: 1.1rem; margin: 0; display: flex; align-items: center; gap: 8px;">
+                                    <span>&#x1F4CA;</span> Acoustic &amp; Linguistic Comparison Summary
+                                </h3>
+                                <button type="button" class="btn-action primary" id="downloadComparisonPdfBtn" style="padding: 7px 16px; font-size: 0.84rem;">
+                                    &#x1F4E5; Download Comparison Report (PDF)
+                                </button>
+                            </div>
                             <div class="table-responsive">
                                 <table class="data-table" id="longitudinalDeltaTable">
                                     <thead>
@@ -1116,24 +1124,24 @@
                     <div class="panel system-panel">
                         <div class="system-grid" id="systemGrid">
                             <div class="system-item">
-                                <span class="sys-label">FastAPI Backend Status:</span>
-                                <strong id="sysBackendStatus" class="text-green">Connected (Port 8000)</strong>
+                                <span class="sys-label">Server Connection:</span>
+                                <strong id="sysBackendStatus" class="text-green">Checking connection...</strong>
                             </div>
                             <div class="system-item">
-                                <span class="sys-label">Trained ML Model:</span>
-                                <strong id="sysModelStatus">Loaded (RandomForestClassifier, 35 features)</strong>
+                                <span class="sys-label">Speech Screening Model:</span>
+                                <strong id="sysModelStatus">Checking active model...</strong>
                             </div>
                             <div class="system-item">
-                                <span class="sys-label">PyAV Audio Decoder:</span>
-                                <strong id="sysPyavStatus">Active (FFmpeg Bundled)</strong>
+                                <span class="sys-label">Audio Decoder:</span>
+                                <strong id="sysPyavStatus">Checking audio decoder...</strong>
                             </div>
                             <div class="system-item">
-                                <span class="sys-label">Supported Audio Codecs:</span>
+                                <span class="sys-label">Supported Audio Formats:</span>
                                 <span id="sysCodecsList">WAV, MP3, M4A, AAC, OGG, FLAC, OPUS, WebM, MP4, 3GP</span>
                             </div>
                             <div class="system-item">
-                                <span class="sys-label">SQLite Local Database:</span>
-                                <strong id="sysDbStatus">Active (outputs/analysis_history.db)</strong>
+                                <span class="sys-label">Database Storage:</span>
+                                <strong id="sysDbStatus">Checking database status...</strong>
                             </div>
                             <div class="system-item">
                                 <span class="sys-label">Encrypted Storage Vault:</span>
@@ -1189,7 +1197,7 @@
                         View your personal profile, previous voice checks, uploaded medical records, and manage doctor viewing permissions with complete privacy control.
                     </p>
                     <div style="margin-top: 10px; font-size: 0.85rem; color: #94a3b8; background: rgba(30, 41, 59, 0.6); padding: 8px 14px; border-radius: 6px; border-left: 3px solid #38bdf8;">
-                        ℹ️ <strong>Screening Notice:</strong> Voice checks evaluate acoustic speech characteristics for early observation. They are experimental patterns and do not constitute a medical diagnosis.
+                        ℹ️ <strong>Medical Safety Notice:</strong> AI-generated screening results are intended for clinical decision support and research purposes. They are not a medical diagnosis. Final interpretation and diagnosis must be performed by a qualified healthcare professional.
                     </div>
                 </section>
 
@@ -1257,9 +1265,12 @@
                                     Record your voice using the microphone or upload an audio file. The check takes under 1 minute.
                                 </p>
                             </div>
-                            <div style="display: flex; gap: 10px;">
+                            <div style="display: flex; gap: 10px; flex-wrap: wrap;">
                                 <button type="button" class="btn-action primary" id="patientStartCheckBtn" style="padding: 8px 18px; font-size: 0.85rem;">
                                     🎙️ Start a Voice Check
+                                </button>
+                                <button type="button" class="btn-small secondary" id="patientCompareResultsBtn" style="padding: 8px 16px; font-size: 0.85rem;">
+                                    ⚖️ Compare Past Results
                                 </button>
                             </div>
                         </div>
@@ -1354,13 +1365,52 @@
                         </div>
                     </div>
 
+                    <!-- Section E1: Pending Doctor Access Requests & Activity Notifications -->
+                    <div class="panel" style="margin-bottom: 24px;" id="patientAccessRequestsSection">
+                        <div class="section-heading">
+                            <span class="heading-icon" aria-hidden="true">🔔</span>
+                            <div style="flex: 1;">
+                                <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
+                                    <h2 style="margin: 0;">Pending Access Requests &amp; Notifications</h2>
+                                    <span class="portal-status-pill" id="patientPendingReqCountBadge" style="background: rgba(56,189,248,0.15); color: #38bdf8; border: 1px solid rgba(56,189,248,0.35);">0 Pending</span>
+                                </div>
+                                <p>Review doctors requesting permission to inspect your voice screening records, and track recent record access activity.</p>
+                            </div>
+                        </div>
+
+                        <div id="patientActivityAlertsBox" style="background: rgba(15, 23, 42, 0.55); border: 1px solid #24354a; border-radius: 8px; padding: 12px 16px; margin-bottom: 16px;">
+                            <div style="font-size: 0.84rem; font-weight: 600; color: #93c5fd; margin-bottom: 6px;">Recent Record Activity</div>
+                            <ul id="patientActivityAlertsList" style="margin: 0; padding-left: 18px; font-size: 0.83rem; color: #cbd5e1; line-height: 1.55;">
+                                <li>Checking recent record activity...</li>
+                            </ul>
+                        </div>
+
+                        <div class="table-responsive">
+                            <table class="data-table" id="patientAccessRequestsTable">
+                                <thead>
+                                    <tr>
+                                        <th>Doctor</th>
+                                        <th>Verification &amp; Clinic</th>
+                                        <th>Reason &amp; Requested Scope</th>
+                                        <th>Duration</th>
+                                        <th>Status</th>
+                                        <th>Decision</th>
+                                    </tr>
+                                </thead>
+                                <tbody id="patientAccessRequestsTableBody">
+                                    <tr><td colspan="6" class="text-center">Loading doctor access requests...</td></tr>
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
+
                     <!-- Section E: Doctor Access Management -->
                     <div class="panel" style="margin-bottom: 24px;" id="patientGrantsSection">
                         <div class="section-heading">
                             <span class="heading-icon" aria-hidden="true">🤝</span>
                             <div>
                                 <h2>Share Records With Doctor</h2>
-                                <p>Doctors can only review your screening results and documents if you explicitly grant them permission. You can revoke access at any time with immediate effect.</p>
+                                <p>Doctors can only review your screening results and documents if you explicitly grant them permission. You can set scope, download rights, and expiration, or revoke access at any time.</p>
                             </div>
                         </div>
 
@@ -1374,13 +1424,14 @@
                                             <th>Doctor Name</th>
                                             <th>Doctor ID</th>
                                             <th>Specialization</th>
-                                            <th>Granted On</th>
+                                            <th>Scope &amp; Downloads</th>
+                                            <th>Granted / Expires</th>
                                             <th>Status</th>
                                             <th>Action</th>
                                         </tr>
                                     </thead>
                                     <tbody id="patientGrantsTableBody">
-                                        <tr><td colspan="6" class="text-center">Loading access permissions...</td></tr>
+                                        <tr><td colspan="7" class="text-center">Loading access permissions...</td></tr>
                                     </tbody>
                                 </table>
                             </div>
@@ -1393,19 +1444,42 @@
                                 <strong>Grant Access to a Verified Doctor</strong>
                             </div>
                             <p style="font-size: 0.82rem; color: #94a3b8; margin: 4px 0 12px 0;">
-                                What doctors can see: your voice measurements, previous screening results, and shared medical documents.
+                                Choose what this verified doctor may view and how long their access lasts.
                             </p>
                             <div class="metadata-form-grid">
                                 <div class="meta-input-group">
-                                    <label for="selectDoctorToGrant">Select Doctor</label>
+                                    <label for="selectDoctorToGrant">Select Verified Doctor</label>
                                     <select id="selectDoctorToGrant" class="meta-field-select">
                                         <option value="">Loading doctors...</option>
+                                    </select>
+                                </div>
+                                <div class="meta-input-group">
+                                    <label for="grantPermissionScope">Permission Scope</label>
+                                    <select id="grantPermissionScope" class="meta-field-select">
+                                        <option value="full">Full Access (Screenings &amp; Medical Records)</option>
+                                        <option value="screenings_only">Voice Screenings Only (Hide Medical Records)</option>
+                                    </select>
+                                </div>
+                                <div class="meta-input-group">
+                                    <label for="grantDurationDays">Access Duration</label>
+                                    <select id="grantDurationDays" class="meta-field-select">
+                                        <option value="7">7 Days</option>
+                                        <option value="30" selected>30 Days</option>
+                                        <option value="90">90 Days</option>
+                                        <option value="365">1 Year</option>
+                                        <option value="0">Until Revoked</option>
                                     </select>
                                 </div>
                                 <div class="meta-input-group">
                                     <label for="grantConsentNotes">Consent Purpose / Notes</label>
                                     <input type="text" id="grantConsentNotes" class="meta-field-text" placeholder="e.g., Annual cognitive health monitoring">
                                 </div>
+                            </div>
+                            <div style="margin-top: 10px;">
+                                <label style="display: inline-flex; align-items: center; gap: 8px; font-size: 0.84rem; color: #cbd5e1; cursor: pointer;">
+                                    <input type="checkbox" id="grantAllowDownloads" checked>
+                                    <span>Allow doctor to download PDF reports and shared documents</span>
+                                </label>
                             </div>
                             <button type="button" class="btn-portal-small grant" id="submitGrantAccessBtn" style="margin-top: 12px; padding: 10px 18px;">
                                 Grant Consent to Doctor
@@ -1509,13 +1583,76 @@
                         </div>
                     </div>
 
+                    <!-- Section A0: Find Patient & Request Access (Verified Doctors Only) -->
+                    <div class="panel hidden" style="margin-bottom: 24px;" id="doctorRequestAccessSection">
+                        <div class="section-heading">
+                            <span class="heading-icon" aria-hidden="true">📨</span>
+                            <div>
+                                <h2>Find Patient &amp; Request Access</h2>
+                                <p>Enter an authorized Patient ID (for example, PAT-1A2B3C4D) to verify the account exists and send an access request for the patient's approval.</p>
+                            </div>
+                        </div>
+                        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px; align-items: end; margin-bottom: 12px;">
+                            <div>
+                                <label for="lookupPatientIdInput" style="font-size: 0.82rem; color: #94a3b8; display: block; margin-bottom: 4px;">Exact Patient ID *</label>
+                                <div style="display: flex; gap: 8px;">
+                                    <input type="text" id="lookupPatientIdInput" class="form-input" placeholder="PAT-XXXXXXXX" style="text-transform: uppercase;">
+                                    <button type="button" class="btn-small secondary" id="lookupPatientIdBtn">Verify ID</button>
+                                </div>
+                            </div>
+                            <div>
+                                <label for="requestAccessScope" style="font-size: 0.82rem; color: #94a3b8; display: block; margin-bottom: 4px;">Requested Permission Scope</label>
+                                <select id="requestAccessScope" class="form-select">
+                                    <option value="full">Screenings &amp; Medical Records</option>
+                                    <option value="screenings_only">Voice Screenings Only</option>
+                                </select>
+                            </div>
+                            <div>
+                                <label for="requestAccessDuration" style="font-size: 0.82rem; color: #94a3b8; display: block; margin-bottom: 4px;">Requested Duration</label>
+                                <select id="requestAccessDuration" class="form-select">
+                                    <option value="7">7 Days</option>
+                                    <option value="30" selected>30 Days</option>
+                                    <option value="90">90 Days</option>
+                                    <option value="365">1 Year</option>
+                                </select>
+                            </div>
+                        </div>
+                        <div id="lookupPatientResultBox" class="hidden" style="margin-bottom: 12px; padding: 10px 14px; border-radius: 6px; font-size: 0.84rem;"></div>
+                        <div style="display: flex; gap: 12px; flex-wrap: wrap; align-items: center;">
+                            <input type="text" id="requestAccessReason" class="form-input" style="flex: 1; min-width: 240px;" placeholder="Clinical reason for requesting access (e.g., Follow-up cognitive evaluation)">
+                            <button type="button" class="btn-action primary" id="submitDoctorAccessRequestBtn" style="padding: 8px 18px; font-size: 0.85rem;">Send Access Request</button>
+                            <span id="doctorRequestAccessStatus" style="font-size: 0.84rem;"></span>
+                        </div>
+
+                        <div style="margin-top: 18px;">
+                            <h3 style="font-size: 0.95rem; margin-bottom: 8px; color: #93c5fd;">My Sent Access Requests:</h3>
+                            <div class="table-responsive">
+                                <table class="data-table" id="doctorAccessRequestsTable">
+                                    <thead>
+                                        <tr>
+                                            <th>Patient</th>
+                                            <th>Reason</th>
+                                            <th>Requested Scope</th>
+                                            <th>Duration</th>
+                                            <th>Status</th>
+                                            <th>Sent On</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody id="doctorAccessRequestsTableBody">
+                                        <tr><td colspan="6" class="text-center">No access requests sent yet.</td></tr>
+                                    </tbody>
+                                </table>
+                            </div>
+                        </div>
+                    </div>
+
                     <!-- Section A: Authorized Patients Table -->
                     <div class="panel" style="margin-bottom: 24px;" id="doctorPatientsPanel">
                         <div class="section-heading">
                             <span class="heading-icon" aria-hidden="true">👥</span>
                             <div>
                                 <h2>Authorized Patients Under Care</h2>
-                                <p>Only patients who have granted active consent to your account appear below. Revocations take effect immediately.</p>
+                                <p>Only patients who have granted active, non-expired consent to your account appear below. Revocations or expirations take effect immediately.</p>
                             </div>
                         </div>
                         <div class="table-responsive">
@@ -1526,12 +1663,13 @@
                                         <th>Patient Name</th>
                                         <th>Date of Birth</th>
                                         <th>Total Screenings</th>
+                                        <th>Scope &amp; Expiry</th>
                                         <th>Consent Granted On</th>
                                         <th>Action</th>
                                     </tr>
                                 </thead>
                                 <tbody id="doctorPatientsTableBody">
-                                    <tr><td colspan="6" class="text-center">Loading authorized patients...</td></tr>
+                                    <tr><td colspan="7" class="text-center">Loading authorized patients...</td></tr>
                                 </tbody>
                             </table>
                         </div>
@@ -1693,15 +1831,136 @@
                 </section>
             </div>
 
+            <!-- TAB 13: ADMIN CONSOLE -->
+            <div class="tab-pane hidden" id="pane-admin">
+                <section class="page-heading">
+                    <div class="eyebrow">ADMINISTRATIVE GOVERNANCE</div>
+                    <h1>Clinic <span>Administration &amp; Security Console.</span></h1>
+                    <p class="lead-text">
+                        Verify doctor medical credentials, manage user account statuses, monitor system security health, and review the zero-PHI audit history.
+                    </p>
+                    <div style="margin-top: 10px; font-size: 0.84rem; color: #94a3b8; background: rgba(30, 41, 59, 0.6); padding: 8px 14px; border-radius: 6px; border-left: 3px solid #38bdf8;">
+                        🔒 <strong>Privacy Rule:</strong> Administrative access manages credentials and security health only. Private patient voice recordings, screening reports, and medical documents are strictly excluded from administrative views.
+                    </div>
+                </section>
+
+                <section class="tab-card-container">
+                    <!-- Summary Metrics -->
+                    <div class="voice-details-grid" id="adminSummaryGrid" style="margin-bottom: 24px;">
+                        <div class="detail-card">
+                            <span class="detail-label">Registered Patients</span>
+                            <strong id="adminCountPatients">—</strong>
+                        </div>
+                        <div class="detail-card">
+                            <span class="detail-label">Verified Doctors</span>
+                            <strong id="adminCountVerifiedDoctors">—</strong>
+                        </div>
+                        <div class="detail-card">
+                            <span class="detail-label">Pending Verifications</span>
+                            <strong id="adminCountPendingDoctors">—</strong>
+                        </div>
+                        <div class="detail-card">
+                            <span class="detail-label">Security Audit Chain</span>
+                            <strong id="adminChainIntegrityStatus">—</strong>
+                        </div>
+                    </div>
+
+                    <!-- Section A: Doctor Credential Verification & Account Control -->
+                    <div class="panel" style="margin-bottom: 24px;">
+                        <div class="section-heading">
+                            <span class="heading-icon" aria-hidden="true">🩺</span>
+                            <div>
+                                <h2>Doctor Registrations &amp; Verification</h2>
+                                <p>Approve verified clinician licenses, reject invalid registrations, or suspend inactive doctor accounts.</p>
+                            </div>
+                        </div>
+                        <div class="table-responsive">
+                            <table class="data-table" id="adminDoctorsTable">
+                                <thead>
+                                    <tr>
+                                        <th>Doctor ID</th>
+                                        <th>Name &amp; Clinic</th>
+                                        <th>License #</th>
+                                        <th>Specialization</th>
+                                        <th>Status</th>
+                                        <th>Actions</th>
+                                    </tr>
+                                </thead>
+                                <tbody id="adminDoctorsTableBody">
+                                    <tr><td colspan="6" class="text-center">Loading doctor accounts...</td></tr>
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
+
+                    <!-- Section B: User Accounts Directory -->
+                    <div class="panel" style="margin-bottom: 24px;">
+                        <div class="section-heading">
+                            <span class="heading-icon" aria-hidden="true">👥</span>
+                            <div>
+                                <h2>Registered User Accounts</h2>
+                                <p>Account metadata and active/suspended state without exposure of private health information.</p>
+                            </div>
+                        </div>
+                        <div class="table-responsive">
+                            <table class="data-table" id="adminUsersTable">
+                                <thead>
+                                    <tr>
+                                        <th>User #</th>
+                                        <th>Username / Email</th>
+                                        <th>Role</th>
+                                        <th>Linked ID</th>
+                                        <th>Account Status</th>
+                                        <th>Action</th>
+                                    </tr>
+                                </thead>
+                                <tbody id="adminUsersTableBody">
+                                    <tr><td colspan="6" class="text-center">Loading user accounts...</td></tr>
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
+
+                    <!-- Section C: Security & Audit Activity Log -->
+                    <div class="panel">
+                        <div class="section-heading">
+                            <span class="heading-icon" aria-hidden="true">🛡️</span>
+                            <div>
+                                <h2>System Security Audit Events</h2>
+                                <p>Recent tamper-evident audit ledger entries (zero personal health information stored).</p>
+                            </div>
+                        </div>
+                        <div class="table-responsive">
+                            <table class="data-table" id="adminSecurityEventsTable">
+                                <thead>
+                                    <tr>
+                                        <th>Log #</th>
+                                        <th>Date &amp; Time</th>
+                                        <th>Event</th>
+                                        <th>Actor ID</th>
+                                        <th>Record Reference</th>
+                                        <th>Audit Reference ID</th>
+                                    </tr>
+                                </thead>
+                                <tbody id="adminSecurityEventsTableBody">
+                                    <tr><td colspan="6" class="text-center">Loading security events...</td></tr>
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
+                </section>
+            </div>
+
             <!-- Authentication Modal -->
             <div class="modal-backdrop hidden" id="authModal">
-                <div class="modal-container" style="max-width: 520px;">
+                <div class="modal-container" style="max-width: 540px;">
                     <button type="button" class="modal-close-btn" id="closeAuthModalBtn" aria-label="Close">&times;</button>
                     
-                    <div class="modal-tabs">
+                    <div class="modal-tabs" style="flex-wrap: wrap;">
                         <button type="button" class="modal-tab-btn active" id="authTabLoginBtn">Sign In</button>
                         <button type="button" class="modal-tab-btn" id="authTabPatientRegisterBtn">Patient Registration</button>
                         <button type="button" class="modal-tab-btn" id="authTabDoctorRegisterBtn">Doctor Registration</button>
+                        <button type="button" class="modal-tab-btn" id="authTabAdminLoginBtn">Admin</button>
                         <!-- Keep hidden legacy button for backward compatibility -->
                         <button type="button" class="hidden" id="authTabRegisterBtn"></button>
                     </div>
@@ -1721,6 +1980,18 @@
                         <button type="submit" class="btn-auth-submit" id="submitLoginBtn">Sign In</button>
                         <p style="font-size: 0.78rem; color: #94a3b8; margin-top: 12px; text-align: center;">
                             Need assistance with your account? Contact your clinic administrator.
+                        </p>
+                    </form>
+
+                    <!-- 1b. Admin Sign In Form -->
+                    <form id="adminLoginForm" class="hidden">
+                        <div class="auth-form-group">
+                            <label for="adminPassphraseInput">Administrator Passphrase *</label>
+                            <input type="password" id="adminPassphraseInput" class="auth-input" required autocomplete="off" placeholder="Enter configured ADMIN_SECRET passphrase">
+                        </div>
+                        <button type="submit" class="btn-auth-submit" id="submitAdminLoginBtn">Sign In to Admin Console</button>
+                        <p style="font-size: 0.78rem; color: #94a3b8; margin-top: 12px; text-align: center;">
+                            Restricted to clinic administrators for doctor credential verification and security monitoring.
                         </p>
                     </form>
 

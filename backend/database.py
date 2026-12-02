@@ -1,7 +1,7 @@
 import json
 import os
 import sqlite3
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Dict, Any, List, Optional
 
@@ -129,11 +129,25 @@ def init_db():
         d_cols = {row["name"] for row in cursor.fetchall()}
         d_migrations = {
             "contact_phone": "TEXT DEFAULT ''",
-            "years_of_experience": "INTEGER DEFAULT 0"
+            "years_of_experience": "INTEGER DEFAULT 0",
+            "verification_status": "TEXT DEFAULT 'pending'",
+            "verification_notes": "TEXT DEFAULT ''"
         }
         for cname, cdef in d_migrations.items():
             if cname not in d_cols:
                 cursor.execute(f"ALTER TABLE doctor_profiles ADD COLUMN {cname} {cdef}")
+
+        # Keep verification_status synchronized for existing rows
+        cursor.execute("""
+            UPDATE doctor_profiles
+            SET verification_status = CASE
+                WHEN is_verified = 1 THEN 'verified'
+                WHEN is_verified = -1 THEN 'rejected'
+                WHEN verification_status = 'suspended' THEN 'suspended'
+                ELSE 'pending'
+            END
+            WHERE verification_status IS NULL OR verification_status = ''
+        """)
 
         # Patient-Controlled Doctor Access Grants & Revocations
         cursor.execute("""
@@ -141,11 +155,45 @@ def init_db():
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 patient_id TEXT NOT NULL,
                 doctor_id TEXT NOT NULL,
-                status TEXT NOT NULL, -- 'granted', 'revoked'
+                status TEXT NOT NULL, -- 'granted', 'revoked', 'expired'
                 granted_at TEXT NOT NULL,
                 revoked_at TEXT DEFAULT NULL,
                 notes TEXT DEFAULT '',
+                permission_scope TEXT DEFAULT 'full', -- 'full', 'screenings_and_docs', 'screenings_only'
+                allow_downloads INTEGER DEFAULT 1,
+                expires_at TEXT DEFAULT NULL,
                 UNIQUE(patient_id, doctor_id)
+            )
+        """)
+
+        # Safe migration for doctor_patient_access
+        cursor.execute("PRAGMA table_info(doctor_patient_access)")
+        a_cols = {row["name"] for row in cursor.fetchall()}
+        a_migrations = {
+            "permission_scope": "TEXT DEFAULT 'full'",
+            "allow_downloads": "INTEGER DEFAULT 1",
+            "expires_at": "TEXT DEFAULT NULL"
+        }
+        for cname, cdef in a_migrations.items():
+            if cname not in a_cols:
+                cursor.execute(f"ALTER TABLE doctor_patient_access ADD COLUMN {cname} {cdef}")
+
+        # Doctor-to-Patient Access Requests
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS doctor_access_requests (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                doctor_id TEXT NOT NULL,
+                patient_id TEXT NOT NULL,
+                reason TEXT NOT NULL DEFAULT '',
+                permission_scope TEXT NOT NULL DEFAULT 'full',
+                requested_duration_days INTEGER DEFAULT 30,
+                status TEXT NOT NULL DEFAULT 'pending', -- 'pending', 'approved', 'rejected', 'cancelled'
+                created_at TEXT NOT NULL,
+                responded_at TEXT DEFAULT NULL,
+                expires_at TEXT DEFAULT NULL,
+                response_notes TEXT DEFAULT '',
+                FOREIGN KEY (doctor_id) REFERENCES doctor_profiles(doctor_id) ON DELETE CASCADE,
+                FOREIGN KEY (patient_id) REFERENCES patient_profiles(patient_id) ON DELETE CASCADE
             )
         """)
 
@@ -524,36 +572,66 @@ def get_doctor_profile_by_doctor_id(doctor_id: str) -> Optional[Dict[str, Any]]:
         return dict(row) if row else None
 
 
-def list_doctors() -> List[Dict[str, Any]]:
+def list_doctors(verified_only: bool = False) -> List[Dict[str, Any]]:
     init_db()
     with get_connection() as conn:
         cursor = conn.cursor()
-        cursor.execute("""
-            SELECT d.doctor_id, d.full_name, d.specialization, d.hospital_clinic, d.is_verified, u.email
+        where_clause = "WHERE u.is_active = 1 AND d.is_verified = 1" if verified_only else "WHERE u.is_active = 1"
+        cursor.execute(f"""
+            SELECT d.doctor_id, d.full_name, d.specialization, d.hospital_clinic, d.is_verified,
+                   d.verification_status, d.license_number, u.email
             FROM doctor_profiles d
             JOIN users u ON d.user_id = u.id
-            WHERE u.is_active = 1
+            {where_clause}
             ORDER BY d.full_name ASC
         """)
         rows = cursor.fetchall()
         return [dict(row) for row in rows]
 
 
-def grant_doctor_access(patient_id: str, doctor_id: str, notes: str = "") -> bool:
-    """Grant patient-controlled access to a specific doctor."""
+def _normalize_scope(scope: Optional[str]) -> str:
+    allowed = {"full", "screenings_and_docs", "screenings_only"}
+    val = (scope or "full").strip().lower()
+    return val if val in allowed else "full"
+
+
+def grant_doctor_access(
+    patient_id: str,
+    doctor_id: str,
+    notes: str = "",
+    permission_scope: str = "full",
+    allow_downloads: bool = True,
+    duration_days: Optional[int] = None,
+    expires_at: Optional[str] = None
+) -> bool:
+    """Grant patient-controlled access to a specific doctor with scope and optional expiration."""
     init_db()
-    now_str = datetime.now().isoformat()
+    now_dt = datetime.now()
+    now_str = now_dt.isoformat()
+    norm_scope = _normalize_scope(permission_scope)
+    dl_flag = 1 if allow_downloads else 0
+
+    resolved_expires = expires_at
+    if resolved_expires is None and duration_days is not None and int(duration_days) > 0:
+        resolved_expires = (now_dt + timedelta(days=int(duration_days))).isoformat()
+
     with get_connection() as conn:
         cursor = conn.cursor()
         cursor.execute("""
-            INSERT INTO doctor_patient_access (patient_id, doctor_id, status, granted_at, revoked_at, notes)
-            VALUES (?, ?, 'granted', ?, NULL, ?)
+            INSERT INTO doctor_patient_access (
+                patient_id, doctor_id, status, granted_at, revoked_at, notes,
+                permission_scope, allow_downloads, expires_at
+            )
+            VALUES (?, ?, 'granted', ?, NULL, ?, ?, ?, ?)
             ON CONFLICT(patient_id, doctor_id) DO UPDATE SET
                 status = 'granted',
                 granted_at = excluded.granted_at,
                 revoked_at = NULL,
-                notes = excluded.notes
-        """, (patient_id, doctor_id, now_str, notes))
+                notes = excluded.notes,
+                permission_scope = excluded.permission_scope,
+                allow_downloads = excluded.allow_downloads,
+                expires_at = excluded.expires_at
+        """, (patient_id, doctor_id, now_str, notes, norm_scope, dl_flag, resolved_expires))
         conn.commit()
         return True
 
@@ -573,64 +651,391 @@ def revoke_doctor_access(patient_id: str, doctor_id: str) -> bool:
         return cursor.rowcount > 0
 
 
-def check_doctor_patient_access(doctor_id: str, patient_id: str) -> bool:
-    """Check whether a doctor currently holds an active 'granted' permission from a patient."""
+def _is_timestamp_expired(expires_at: Optional[str]) -> bool:
+    """Safely check whether an ISO-8601 expiration timestamp (naive or aware) has passed."""
+    if not expires_at:
+        return False
+    try:
+        cleaned = str(expires_at).strip()
+        if cleaned.endswith("Z"):
+            cleaned = cleaned[:-1] + "+00:00"
+        exp_dt = datetime.fromisoformat(cleaned)
+        now_cmp = datetime.now(exp_dt.tzinfo) if exp_dt.tzinfo is not None else datetime.now()
+        return exp_dt <= now_cmp
+    except ValueError:
+        return False
+
+
+def get_doctor_patient_access_details(doctor_id: str, patient_id: str) -> Optional[Dict[str, Any]]:
+    """Return full access grant row + doctor verification/active state, auto-expiring if past expires_at."""
     init_db()
     with get_connection() as conn:
         cursor = conn.cursor()
         cursor.execute("""
-            SELECT status FROM doctor_patient_access
-            WHERE doctor_id = ? AND patient_id = ? AND status = 'granted'
+            SELECT a.*, d.is_verified, d.verification_status, u.is_active
+            FROM doctor_patient_access a
+            JOIN doctor_profiles d ON a.doctor_id = d.doctor_id
+            JOIN users u ON d.user_id = u.id
+            WHERE a.doctor_id = ? AND a.patient_id = ?
         """, (doctor_id, patient_id))
         row = cursor.fetchone()
-        return row is not None
+        if not row:
+            return None
+        d = dict(row)
+        if d.get("status") == "granted" and _is_timestamp_expired(d.get("expires_at")):
+            cursor.execute("""
+                UPDATE doctor_patient_access
+                SET status = 'expired'
+                WHERE id = ?
+            """, (d["id"],))
+            conn.commit()
+            d["status"] = "expired"
+        return d
+
+
+def check_doctor_patient_access(
+    doctor_id: str,
+    patient_id: str,
+    required_scope: Optional[str] = None,
+    require_download: bool = False
+) -> bool:
+    """Check whether a verified, active doctor currently holds valid non-expired patient consent."""
+    details = get_doctor_patient_access_details(doctor_id, patient_id)
+    if not details:
+        return False
+    if not details.get("is_verified") or int(details.get("is_verified", 0)) != 1:
+        return False
+    if not details.get("is_active") or int(details.get("is_active", 0)) != 1:
+        return False
+    if details.get("status") != "granted":
+        return False
+
+    scope = _normalize_scope(details.get("permission_scope"))
+    if required_scope == "documents" and scope == "screenings_only":
+        return False
+    if require_download and int(details.get("allow_downloads", 1)) != 1:
+        return False
+    return True
 
 
 def get_patient_access_grants(patient_id: str) -> List[Dict[str, Any]]:
-    """List all access grants and statuses for a given patient."""
+    """List all access grants and statuses for a given patient (marking expired grants automatically)."""
     init_db()
+    now_dt = datetime.now()
     with get_connection() as conn:
         cursor = conn.cursor()
         cursor.execute("""
             SELECT a.id, a.doctor_id, a.status, a.granted_at, a.revoked_at, a.notes,
-                   d.full_name as doctor_name, d.specialization, d.hospital_clinic
+                   a.permission_scope, a.allow_downloads, a.expires_at,
+                   d.full_name as doctor_name, d.specialization, d.hospital_clinic, d.is_verified,
+                   d.verification_status
             FROM doctor_patient_access a
             JOIN doctor_profiles d ON a.doctor_id = d.doctor_id
             WHERE a.patient_id = ?
             ORDER BY a.granted_at DESC
         """, (patient_id,))
-        rows = cursor.fetchall()
-        return [dict(row) for row in rows]
+        rows = [dict(row) for row in cursor.fetchall()]
+        for r in rows:
+            if r.get("status") == "granted" and _is_timestamp_expired(r.get("expires_at")):
+                cursor.execute("UPDATE doctor_patient_access SET status = 'expired' WHERE id = ?", (r["id"],))
+                conn.commit()
+                r["status"] = "expired"
+        return rows
 
 
 def get_doctor_authorized_patients(doctor_id: str) -> List[Dict[str, Any]]:
-    """List all patients who have granted active access to this doctor."""
+    """List all patients who have granted active non-expired consent to this verified active doctor."""
     init_db()
     with get_connection() as conn:
         cursor = conn.cursor()
         cursor.execute("""
             SELECT p.patient_id, p.full_name, p.dob, p.gender, p.medical_notes,
-                   a.granted_at, a.notes as grant_notes,
+                   a.id as grant_id, a.granted_at, a.notes as grant_notes,
+                   a.permission_scope, a.allow_downloads, a.expires_at,
                    (SELECT COUNT(*) FROM analyses WHERE patient_id = p.patient_id) as total_screenings,
                    (SELECT MAX(created_at) FROM analyses WHERE patient_id = p.patient_id) as last_screening_date
             FROM doctor_patient_access a
             JOIN patient_profiles p ON a.patient_id = p.patient_id
+            JOIN doctor_profiles d ON a.doctor_id = d.doctor_id
+            JOIN users u ON d.user_id = u.id
             WHERE a.doctor_id = ? AND a.status = 'granted'
+              AND d.is_verified = 1 AND u.is_active = 1
             ORDER BY p.full_name ASC
         """, (doctor_id,))
-        rows = cursor.fetchall()
-        return [dict(row) for row in rows]
+        rows = [dict(row) for row in cursor.fetchall()]
+        active = []
+        for r in rows:
+            if _is_timestamp_expired(r.get("expires_at")):
+                cursor.execute("UPDATE doctor_patient_access SET status = 'expired' WHERE id = ?", (r["grant_id"],))
+                conn.commit()
+                continue
+            active.append(r)
+        return active
 
 
 def verify_doctor(doctor_id: str) -> bool:
-    """Set is_verified = 1 for a doctor. Admin-only operation."""
+    """Set is_verified = 1 and verification_status = 'verified' for a doctor. Admin-only operation."""
     init_db()
+    now_str = datetime.now().isoformat()
     with get_connection() as conn:
         cursor = conn.cursor()
         cursor.execute(
-            "UPDATE doctor_profiles SET is_verified = 1 WHERE doctor_id = ?",
-            (doctor_id,)
+            """UPDATE doctor_profiles
+               SET is_verified = 1, verification_status = 'verified', updated_at = ?
+               WHERE doctor_id = ?""",
+            (now_str, doctor_id)
         )
+        conn.commit()
+        return cursor.rowcount > 0
+
+
+# ---------------------------------------------------------------------------
+# Doctor-to-Patient Access Requests & Admin Account Management
+# ---------------------------------------------------------------------------
+
+def _mask_name(full_name: str) -> str:
+    parts = [p for p in (full_name or "").strip().split() if p]
+    if not parts:
+        return "Registered Patient"
+    return " ".join(p[0].upper() + ("*" * min(3, max(1, len(p) - 1))) for p in parts)
+
+
+def lookup_patient_for_request(patient_id: str) -> Optional[Dict[str, Any]]:
+    """Exact Patient ID verification lookup for verified doctors (no sensitive PHI exposed)."""
+    init_db()
+    pid = (patient_id or "").strip().upper()
+    if not pid:
+        return None
+    with get_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute("""
+            SELECT p.patient_id, p.full_name, u.is_active
+            FROM patient_profiles p
+            JOIN users u ON p.user_id = u.id
+            WHERE UPPER(p.patient_id) = ? AND u.is_active = 1
+        """, (pid,))
+        row = cursor.fetchone()
+        if not row:
+            return None
+        return {
+            "patient_id": row["patient_id"],
+            "exists": True,
+            "masked_name": _mask_name(row["full_name"])
+        }
+
+
+def create_access_request(
+    doctor_id: str,
+    patient_id: str,
+    reason: str,
+    permission_scope: str = "full",
+    requested_duration_days: int = 30
+) -> int:
+    init_db()
+    now_str = datetime.now().isoformat()
+    norm_scope = _normalize_scope(permission_scope)
+    dur = max(1, min(3650, int(requested_duration_days or 30)))
+    with get_connection() as conn:
+        cursor = conn.cursor()
+        # Prevent duplicate pending requests for the same doctor-patient pair
+        cursor.execute("""
+            SELECT id FROM doctor_access_requests
+            WHERE doctor_id = ? AND patient_id = ? AND status = 'pending'
+        """, (doctor_id, patient_id))
+        existing = cursor.fetchone()
+        if existing:
+            cursor.execute("""
+                UPDATE doctor_access_requests
+                SET reason = ?, permission_scope = ?, requested_duration_days = ?, created_at = ?
+                WHERE id = ?
+            """, (reason.strip(), norm_scope, dur, now_str, existing["id"]))
+            conn.commit()
+            return existing["id"]
+
+        cursor.execute("""
+            INSERT INTO doctor_access_requests (
+                doctor_id, patient_id, reason, permission_scope, requested_duration_days,
+                status, created_at
+            ) VALUES (?, ?, ?, ?, ?, 'pending', ?)
+        """, (doctor_id, patient_id, reason.strip(), norm_scope, dur, now_str))
+        conn.commit()
+        return cursor.lastrowid
+
+
+def get_doctor_access_requests(doctor_id: str) -> List[Dict[str, Any]]:
+    init_db()
+    with get_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute("""
+            SELECT r.id, r.doctor_id, r.patient_id, r.reason, r.permission_scope,
+                   r.requested_duration_days, r.status, r.created_at, r.responded_at,
+                   r.expires_at, r.response_notes,
+                   p.full_name as patient_full_name
+            FROM doctor_access_requests r
+            LEFT JOIN patient_profiles p ON r.patient_id = p.patient_id
+            WHERE r.doctor_id = ?
+            ORDER BY r.id DESC
+        """, (doctor_id,))
+        rows = []
+        for row in cursor.fetchall():
+            d = dict(row)
+            # Hide patient full name unless request was approved and active consent still holds
+            full_name = d.pop("patient_full_name", "")
+            if d["status"] == "approved" and check_doctor_patient_access(doctor_id, d["patient_id"]):
+                d["patient_label"] = full_name or d["patient_id"]
+            else:
+                d["patient_label"] = _mask_name(full_name) if full_name else d["patient_id"]
+            rows.append(d)
+        return rows
+
+
+def get_patient_access_requests(patient_id: str) -> List[Dict[str, Any]]:
+    init_db()
+    with get_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute("""
+            SELECT r.*, d.full_name as doctor_name, d.specialization, d.hospital_clinic,
+                   d.license_number, d.is_verified, d.verification_status
+            FROM doctor_access_requests r
+            JOIN doctor_profiles d ON r.doctor_id = d.doctor_id
+            WHERE r.patient_id = ?
+            ORDER BY CASE WHEN r.status = 'pending' THEN 0 ELSE 1 END, r.id DESC
+        """, (patient_id,))
+        return [dict(row) for row in cursor.fetchall()]
+
+
+def get_access_request_by_id(request_id: int) -> Optional[Dict[str, Any]]:
+    init_db()
+    with get_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute("SELECT * FROM doctor_access_requests WHERE id = ?", (request_id,))
+        row = cursor.fetchone()
+        return dict(row) if row else None
+
+
+def respond_to_access_request(
+    request_id: int,
+    patient_id: str,
+    approve: bool,
+    permission_scope: Optional[str] = None,
+    allow_downloads: bool = True,
+    duration_days: Optional[int] = None,
+    response_notes: str = ""
+) -> Optional[Dict[str, Any]]:
+    init_db()
+    now_dt = datetime.now()
+    now_str = now_dt.isoformat()
+    req = get_access_request_by_id(request_id)
+    if not req or req["patient_id"] != patient_id:
+        return None
+    if req["status"] != "pending":
+        return {"already_processed": True, **req}
+
+    new_status = "approved" if approve else "rejected"
+    final_scope = _normalize_scope(permission_scope or req.get("permission_scope") or "full")
+    final_days = duration_days if duration_days is not None else req.get("requested_duration_days")
+    exp_str = None
+    if approve and final_days is not None and int(final_days) > 0:
+        exp_str = (now_dt + timedelta(days=int(final_days))).isoformat()
+
+    with get_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute("""
+            UPDATE doctor_access_requests
+            SET status = ?, permission_scope = ?, responded_at = ?, expires_at = ?, response_notes = ?
+            WHERE id = ? AND patient_id = ?
+        """, (new_status, final_scope, now_str, exp_str, response_notes.strip(), request_id, patient_id))
+        conn.commit()
+
+    if approve:
+        grant_doctor_access(
+            patient_id=patient_id,
+            doctor_id=req["doctor_id"],
+            notes=response_notes.strip() or req.get("reason") or "Approved via access request",
+            permission_scope=final_scope,
+            allow_downloads=allow_downloads,
+            expires_at=exp_str
+        )
+
+    return get_access_request_by_id(request_id)
+
+
+def list_all_doctors_admin() -> List[Dict[str, Any]]:
+    init_db()
+    with get_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute("""
+            SELECT d.*, u.username, u.email, u.is_active, u.created_at as account_created_at
+            FROM doctor_profiles d
+            JOIN users u ON d.user_id = u.id
+            ORDER BY d.is_verified ASC, d.created_at DESC
+        """)
+        return [dict(row) for row in cursor.fetchall()]
+
+
+def update_doctor_admin_status(doctor_id: str, action: str, notes: str = "") -> Optional[Dict[str, Any]]:
+    """Admin actions on doctor accounts: verify, reject, suspend, activate."""
+    init_db()
+    doc = get_doctor_profile_by_doctor_id(doctor_id)
+    if not doc:
+        return None
+    now_str = datetime.now().isoformat()
+    with get_connection() as conn:
+        cursor = conn.cursor()
+        if action == "verify":
+            cursor.execute("""
+                UPDATE doctor_profiles
+                SET is_verified = 1, verification_status = 'verified', verification_notes = ?, updated_at = ?
+                WHERE doctor_id = ?
+            """, (notes.strip(), now_str, doctor_id))
+            cursor.execute("UPDATE users SET is_active = 1 WHERE id = ?", (doc["user_id"],))
+        elif action == "reject":
+            cursor.execute("""
+                UPDATE doctor_profiles
+                SET is_verified = -1, verification_status = 'rejected', verification_notes = ?, updated_at = ?
+                WHERE doctor_id = ?
+            """, (notes.strip(), now_str, doctor_id))
+        elif action == "suspend":
+            cursor.execute("""
+                UPDATE doctor_profiles
+                SET verification_status = 'suspended', verification_notes = ?, updated_at = ?
+                WHERE doctor_id = ?
+            """, (notes.strip(), now_str, doctor_id))
+            cursor.execute("UPDATE users SET is_active = 0 WHERE id = ?", (doc["user_id"],))
+        elif action == "activate":
+            cursor.execute("""
+                UPDATE doctor_profiles
+                SET is_verified = 1, verification_status = 'verified', verification_notes = ?, updated_at = ?
+                WHERE doctor_id = ?
+            """, (notes.strip(), now_str, doctor_id))
+            cursor.execute("UPDATE users SET is_active = 1 WHERE id = ?", (doc["user_id"],))
+        else:
+            return None
+        conn.commit()
+    return get_doctor_profile_by_doctor_id(doctor_id)
+
+
+def list_all_users_admin() -> List[Dict[str, Any]]:
+    """Return non-sensitive account metadata for admin oversight (never password_hash or PHI)."""
+    init_db()
+    with get_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute("""
+            SELECT u.id, u.username, u.email, u.role, u.is_active, u.created_at,
+                   p.patient_id, d.doctor_id, d.is_verified, d.verification_status
+            FROM users u
+            LEFT JOIN patient_profiles p ON u.id = p.user_id
+            LEFT JOIN doctor_profiles d ON u.id = d.user_id
+            ORDER BY u.id DESC
+        """)
+        return [dict(row) for row in cursor.fetchall()]
+
+
+def set_user_active_status(user_id: int, is_active: int) -> bool:
+    init_db()
+    with get_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute("UPDATE users SET is_active = ? WHERE id = ?", (1 if is_active else 0, user_id))
         conn.commit()
         return cursor.rowcount > 0
 

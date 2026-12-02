@@ -262,7 +262,7 @@ def test_09_audit_trail_doctor_consent_access():
     pat_unconsented = _register_patient("pat_unconsented_l", "pat_unconsented_l@test.com")
     doc = _register_doctor("dr_ledger", "dr_ledger@hospital.com")
 
-    # Grant consent to dr_ledger from pat_consented only
+    # Grant DB consent before verification -> unverified doctor still cannot see patient analysis
     db_module.grant_doctor_access(pat_consented["patient_id"], doc["doctor_id"])
 
     aid_consented = _make_dummy_analysis(patient_id=pat_consented["patient_id"])
@@ -281,17 +281,22 @@ def test_09_audit_trail_doctor_consent_access():
         payload_hash=ledger_module.compute_sha256("report_unconsented")
     )
 
-    # Call endpoint simulating doctor
+    res_unv = api_module.get_audit_trail_endpoint(current_user=doc)
+    entity_ids_unv = [e["entity_id"] for e in res_unv["trail"]]
+    assert f"ANALYSIS-{aid_consented}" not in entity_ids_unv, "Unverified doctor must not see patient analysis"
+
+    # Admin verifies doctor -> now verified doctor sees consented patient analysis only
+    db_module.verify_doctor(doc["doctor_id"])
     res = api_module.get_audit_trail_endpoint(current_user=doc)
     entity_ids = [e["entity_id"] for e in res["trail"]]
 
-    assert f"ANALYSIS-{aid_consented}" in entity_ids, "Doctor should see consented patient analysis"
+    assert f"ANALYSIS-{aid_consented}" in entity_ids, "Verified doctor should see consented patient analysis"
     assert f"ANALYSIS-{aid_unconsented}" not in entity_ids, "Doctor should NOT see unconsented patient analysis"
     print("PASS test_09_audit_trail_doctor_consent_access")
 
 
 def test_10_fabric_tx_id_format():
-    """All generated blocks must produce a valid Hyperledger Fabric tx_id."""
+    """All generated blocks must produce a valid audit reference tx_id."""
     block = ledger_module.record_audit_event(
         event_type="DOCTOR_VERIFIED",
         entity_id="DOCTOR-DOC-TEST",
@@ -308,6 +313,7 @@ def test_11_audit_event_recording_on_grant_and_revoke():
     """API endpoints for granting and revoking consent record audit ledger blocks."""
     pat = _register_patient("pat_grant_audit", "pat_grant_audit@test.com")
     doc = _register_doctor("dr_grant_audit", "dr_grant_audit@hospital.com")
+    db_module.verify_doctor(doc["doctor_id"])
 
     # Grant access via API endpoint logic
     grant_req = api_module.GrantAccessRequest(doctor_id=doc["doctor_id"], notes="Clinical review")

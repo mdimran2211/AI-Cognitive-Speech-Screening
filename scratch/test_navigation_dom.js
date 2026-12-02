@@ -12,7 +12,7 @@ console.log("FRONTEND NAVIGATION VERIFICATION SUITE");
 console.log("=================================================");
 
 // 1. Static HTML checks
-const navItemRegex = /<a\s+class="nav-item[^"]*"\s+href="#([^"]+)"\s+data-tab="([^"]+)"\s+id="([^"]+)">/g;
+const navItemRegex = /<a\s+class="nav-item[^"]*"\s+href="#([^"]+)"\s+data-tab="([^"]+)"\s+id="([^"]+)"[^>]*>/g;
 const navItems = [];
 let match;
 while ((match = navItemRegex.exec(htmlContent)) !== null) {
@@ -27,8 +27,8 @@ navItems.forEach(item => {
     }
 });
 
-if (navItems.length !== 12) {
-    throw new Error(`Expected 12 nav items, found ${navItems.length}`);
+if (navItems.length !== 13) {
+    throw new Error(`Expected 13 nav items, found ${navItems.length}`);
 }
 console.log("  => All nav item href and data-tab attributes match. [PASS]");
 
@@ -44,8 +44,8 @@ panes.forEach(pane => {
     console.log(`  - Pane: #${pane.id} [classes: ${pane.classes.join(" ")}]`);
 });
 
-if (panes.length !== 12) {
-    throw new Error(`Expected 12 tab panes, found ${panes.length}`);
+if (panes.length !== 13) {
+    throw new Error(`Expected 13 tab panes, found ${panes.length}`);
 }
 
 navItems.forEach(item => {
@@ -196,7 +196,7 @@ const navCode = jsContent.substring(navCodeStart, navCodeEnd);
 // Wrap and evaluate in mock scope
 const runNavCode = new Function(
     "document", "window", "_mockNavItems", "_mockTabPanes", "breadcrumbPage", "breadcrumbSection",
-    "loadHistory", "populateCompareSelectors", "loadModelEval", "loadDatasetInfo", "loadSettings", "checkSystemHealth", "loadPatientPortal", "loadDoctorDashboard",
+    "loadHistory", "populateCompareSelectors", "loadModelEval", "loadDatasetInfo", "loadSettings", "checkSystemHealth", "loadPatientPortal", "loadDoctorDashboard", "loadAdminDashboard",
     navCode
 );
 
@@ -208,7 +208,8 @@ const calls = {
     loadSettings: 0,
     checkSystemHealth: 0,
     loadPatientPortal: 0,
-    loadDoctorDashboard: 0
+    loadDoctorDashboard: 0,
+    loadAdminDashboard: 0
 };
 
 runNavCode(
@@ -225,13 +226,14 @@ runNavCode(
     () => { calls.loadSettings++; },
     () => { calls.checkSystemHealth++; },
     () => { calls.loadPatientPortal++; },
-    () => { calls.loadDoctorDashboard++; }
+    () => { calls.loadDoctorDashboard++; },
+    () => { calls.loadAdminDashboard++; }
 );
 
 console.log("  => Tab navigation code loaded and attached event listeners successfully.");
 
 // 3. Test clicking every single navigation item
-console.log("\n[CHECK 4] Testing clicks on all 10 sidebar navigation items...");
+console.log(`\n[CHECK 4] Testing clicks on all ${navItems.length} sidebar navigation items...`);
 navItems.forEach(item => {
     const navEl = elementsById[item.id];
     navEl.click();

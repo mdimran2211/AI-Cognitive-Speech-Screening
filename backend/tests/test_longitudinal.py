@@ -216,18 +216,26 @@ def test_05_patient_cannot_access_others():
 
 
 def test_06_doctor_with_active_consent_can_access():
-    """Doctor with active consent grant can access patient longitudinal data."""
+    """Unverified doctor is blocked even with DB grant; verified doctor with active consent can access."""
     pat = _register_patient("pat_consented", "pat_consented@test.com")
     doc = _register_doctor("dr_consented", "dr_consented@hospital.com")
     db_module.grant_doctor_access(pat["patient_id"], doc["doctor_id"])
 
     _make_analysis(pat["patient_id"])
 
-    # Should not raise
+    # Unverified doctor must still be blocked even if grant row exists
+    try:
+        api_module._assert_longitudinal_access(pat["patient_id"], doc)
+        assert False, "Unverified doctor should be blocked with 403"
+    except Exception as exc:
+        assert getattr(exc, "status_code", None) == 403, f"Expected 403, got {exc}"
+
+    # Verify doctor, now access succeeds
+    db_module.verify_doctor(doc["doctor_id"])
     try:
         api_module._assert_longitudinal_access(pat["patient_id"], doc)
     except Exception as exc:
-        assert False, f"Should not raise, got: {exc}"
+        assert False, f"Should not raise after verification, got: {exc}"
     print("PASS test_06_doctor_with_active_consent_can_access")
 
 

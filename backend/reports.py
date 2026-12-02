@@ -351,10 +351,224 @@ def generate_pdf_report(analysis: Dict[str, Any]) -> bytes:
             "CautionH", fontName="Helvetica-Bold", fontSize=8.5, textColor=colors.HexColor("#8a3800")
         ))],
         [Paragraph(
-            "This screening tool is an exploratory research system based on acoustic analysis of speech recordings. "
-            "It cannot diagnose, confirm, or rule out Alzheimer's disease, dementia, or any other medical condition. "
-            "Everyday factors such as microphone quality, fatigue, background noise, or emotional state can influence voice features. "
-            "If you or a family member have questions or concerns about memory, thinking, or overall health, please consult a qualified doctor or healthcare professional.",
+            "AI-generated screening results are intended for clinical decision support and research purposes. "
+            "They are not a medical diagnosis. Final interpretation and diagnosis must be performed by a qualified healthcare professional. "
+            "Everyday factors such as microphone quality, fatigue, background noise, or emotional state can influence voice features.",
+            caution_style
+        )]
+    ]
+    caution_table = Table(caution_content, colWidths=[540])
+    caution_table.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#fff9f2")),
+        ("BOX", (0, 0), (-1, -1), 1, colors.HexColor("#f0b875")),
+        ("PADDING", (0, 0), (-1, -1), 6),
+    ]))
+    elements.append(caution_table)
+
+    doc.build(elements)
+    return buffer.getvalue()
+
+
+def generate_comparison_pdf_report(comparison_data: Dict[str, Any], patient_profile: Dict[str, Any] = None) -> bytes:
+    """
+    Generate a downloadable longitudinal speech screening comparison PDF report.
+    Summarizes selected sessions, condition variance warnings, metric deltas, and medical safety disclaimers.
+    """
+    buffer = io.BytesIO()
+    doc = SimpleDocTemplate(
+        buffer,
+        pagesize=letter,
+        rightMargin=36,
+        leftMargin=36,
+        topMargin=36,
+        bottomMargin=36
+    )
+
+    styles = getSampleStyleSheet()
+    title_style = ParagraphStyle(
+        "CompTitle", parent=styles["Heading1"], fontName="Helvetica-Bold",
+        fontSize=17, leading=21, textColor=colors.HexColor("#102a45")
+    )
+    subtitle_style = ParagraphStyle(
+        "CompSub", parent=styles["Normal"], fontName="Helvetica",
+        fontSize=9.5, leading=13, textColor=colors.HexColor("#556980")
+    )
+    h2_style = ParagraphStyle(
+        "CompH2", parent=styles["Heading2"], fontName="Helvetica-Bold",
+        fontSize=11.5, leading=15, textColor=colors.HexColor("#1b395a"),
+        spaceBefore=8, spaceAfter=5
+    )
+    body_style = ParagraphStyle(
+        "CompBody", parent=styles["Normal"], fontName="Helvetica",
+        fontSize=8.5, leading=12, textColor=colors.HexColor("#223344")
+    )
+    caution_style = ParagraphStyle(
+        "CompCaution", parent=styles["Normal"], fontName="Helvetica-Oblique",
+        fontSize=8.5, leading=12, textColor=colors.HexColor("#8a3800")
+    )
+
+    elements = []
+    elements.append(Paragraph("VoiceCheck &mdash; Longitudinal Comparison Report", title_style))
+    elements.append(Paragraph(
+        "Sequential Acoustic &amp; Linguistic Comparison &bull; Clinical Decision Support &bull; Not a Medical Diagnosis",
+        subtitle_style
+    ))
+    elements.append(Spacer(1, 8))
+    elements.append(HRFlowable(width="100%", thickness=1.5, color=colors.HexColor("#2b5278"), spaceAfter=10))
+
+    patient_id = comparison_data.get("patient_id", "Unknown")
+    pat_name = (patient_profile or {}).get("full_name") or "Patient"
+    sessions = comparison_data.get("sessions", [])
+    comparisons = comparison_data.get("comparisons", [])
+
+    info_data = [
+        [
+            Paragraph("<b>Patient ID:</b>", body_style),
+            Paragraph(str(patient_id), body_style),
+            Paragraph("<b>Patient Name:</b>", body_style),
+            Paragraph(str(pat_name), body_style),
+        ],
+        [
+            Paragraph("<b>Sessions Compared:</b>", body_style),
+            Paragraph(str(len(sessions)), body_style),
+            Paragraph("<b>Generated On:</b>", body_style),
+            Paragraph(datetime.now().strftime("%Y-%m-%d %H:%M"), body_style),
+        ]
+    ]
+    info_table = Table(info_data, colWidths=[105, 165, 105, 165])
+    info_table.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#f0f4f8")),
+        ("PADDING", (0, 0), (-1, -1), 5),
+        ("LINEBELOW", (0, 0), (-1, -1), 0.5, colors.HexColor("#d0dbe5")),
+    ]))
+    elements.append(info_table)
+    elements.append(Spacer(1, 10))
+
+    # Selected Sessions Summary Table
+    elements.append(Paragraph("Selected Screening Sessions", h2_style))
+    sess_rows = [[
+        Paragraph("<b>Session</b>", body_style),
+        Paragraph("<b>Date</b>", body_style),
+        Paragraph("<b>Task</b>", body_style),
+        Paragraph("<b>Device &amp; Env</b>", body_style),
+        Paragraph("<b>AI Pattern</b>", body_style),
+    ]]
+    for s in sessions:
+        pred_lbl = "Typical Voice Pattern" if s.get("prediction") == "CN" else "Cognitive Change Pattern"
+        date_str = str(s.get("created_at", "")).replace("T", " ")[:16]
+        cond_str = f"{s.get('device_type', 'Unspecified')} / {s.get('environment', 'Unspecified')}"
+        sess_rows.append([
+            Paragraph(f"#{s.get('id')}", body_style),
+            Paragraph(date_str, body_style),
+            Paragraph(str(s.get("passage_task", "Unspecified")), body_style),
+            Paragraph(cond_str, body_style),
+            Paragraph(pred_lbl, body_style),
+        ])
+    sess_table = Table(sess_rows, colWidths=[55, 95, 120, 145, 125])
+    sess_table.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#2b4a6f")),
+        ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+        ("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#d0dbe5")),
+        ("PADDING", (0, 0), (-1, -1), 4.5),
+    ]))
+    elements.append(sess_table)
+    elements.append(Spacer(1, 10))
+
+    # Condition Variance Warnings
+    all_warnings = []
+    for c in comparisons:
+        for w in c.get("condition_warnings", []):
+            if w not in all_warnings:
+                all_warnings.append(w)
+
+    if all_warnings:
+        warn_rows = [[Paragraph("<b>Recording Condition Differences Detected:</b>", body_style)]]
+        for w in all_warnings:
+            warn_rows.append([Paragraph(f"&bull; {w}", body_style)])
+        warn_tbl = Table(warn_rows, colWidths=[540])
+        warn_tbl.setStyle(TableStyle([
+            ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#fff8e6")),
+            ("BOX", (0, 0), (-1, -1), 1, colors.HexColor("#d9822b")),
+            ("PADDING", (0, 0), (-1, -1), 5),
+        ]))
+        elements.append(warn_tbl)
+        elements.append(Spacer(1, 10))
+
+    # Baseline vs Latest Comparison Deltas
+    if comparisons:
+        elements.append(Paragraph("Acoustic &amp; Linguistic Metric Comparison (Baseline vs. Latest)", h2_style))
+        m_first = comparisons[0].get("metrics", {})
+        m_last = comparisons[-1].get("metrics", {})
+        metric_specs = [
+            ("f0_mean", "Mean Pitch (F0)", "Hz", 1.0, 1),
+            ("f0_std", "Pitch Variation (F0 SD)", "Hz", 1.0, 1),
+            ("jitter_local", "Pitch Steadiness (Jitter)", "%", 100.0, 2),
+            ("shimmer_local", "Loudness Steadiness (Shimmer)", "%", 100.0, 2),
+            ("hnr_mean", "Voice Clarity (HNR)", "dB", 1.0, 1),
+            ("pause_duration_mean", "Average Pause Length", "s", 1.0, 2),
+            ("pause_ratio", "Total Pause Ratio", "%", 100.0, 1),
+            ("wpm", "Speaking Rate (WPM)", "WPM", 1.0, 1),
+            ("ttr", "Vocabulary Diversity (TTR)", "", 1.0, 3),
+            ("filler_pct", "Filler Words (%)", "%", 1.0, 1),
+            ("cn_score", "Typical Pattern Similarity", "%", 100.0, 1),
+            ("ad_score", "Cognitive Change Pattern Similarity", "%", 100.0, 1),
+        ]
+
+        delta_rows = [[
+            Paragraph("<b>Metric</b>", body_style),
+            Paragraph("<b>Baseline</b>", body_style),
+            Paragraph("<b>Latest</b>", body_style),
+            Paragraph("<b>Change (&Delta;)</b>", body_style),
+            Paragraph("<b>Change (%)</b>", body_style),
+        ]]
+        for key, label, unit, mult, dec in metric_specs:
+            val_a = (m_first.get(key) or {}).get("session_a")
+            val_b = (m_last.get(key) or {}).get("session_b")
+            if val_a is None or val_b is None:
+                delta_rows.append([
+                    Paragraph(label, body_style),
+                    Paragraph("Not measured", body_style),
+                    Paragraph("Not measured", body_style),
+                    Paragraph("&mdash;", body_style),
+                    Paragraph("&mdash;", body_style),
+                ])
+                continue
+            a_num = float(val_a) * mult
+            b_num = float(val_b) * mult
+            d_num = b_num - a_num
+            sign = "+" if d_num >= 0 else ""
+            pct_str = "&mdash;"
+            if float(val_a) != 0:
+                pct_val = ((float(val_b) - float(val_a)) / float(val_a)) * 100.0
+                pct_str = f"{'+' if pct_val >= 0 else ''}{pct_val:.1f}%"
+            u_suffix = f" {unit}" if unit else ""
+            delta_rows.append([
+                Paragraph(label, body_style),
+                Paragraph(f"{a_num:.{dec}f}{u_suffix}", body_style),
+                Paragraph(f"{b_num:.{dec}f}{u_suffix}", body_style),
+                Paragraph(f"{sign}{d_num:.{dec}f}{u_suffix}", body_style),
+                Paragraph(pct_str, body_style),
+            ])
+
+        delta_tbl = Table(delta_rows, colWidths=[185, 90, 90, 95, 80])
+        delta_tbl.setStyle(TableStyle([
+            ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#37557a")),
+            ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+            ("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#d0dbe5")),
+            ("PADDING", (0, 0), (-1, -1), 4.5),
+        ]))
+        elements.append(delta_tbl)
+        elements.append(Spacer(1, 12))
+
+    # Required Medical Disclaimer
+    caution_content = [
+        [Paragraph("<b>IMPORTANT HEALTH NOTICE &amp; LIMITATIONS</b>", ParagraphStyle(
+            "CompCautionH", fontName="Helvetica-Bold", fontSize=8.5, textColor=colors.HexColor("#8a3800")
+        ))],
+        [Paragraph(
+            "AI-generated screening results are intended for clinical decision support and research purposes. "
+            "They are not a medical diagnosis. Final interpretation and diagnosis must be performed by a qualified healthcare professional. "
+            "Differences in microphone hardware, room environment, background noise, or speaker fatigue can significantly alter acoustic speech metrics.",
             caution_style
         )]
     ]

@@ -333,8 +333,167 @@ def run_tests():
     assert tamper_verify.json()["status"] == "MODIFIED_TAMPERED"
     print("  => Altered/tampered report correctly detected as MODIFIED_TAMPERED [PASS]")
 
+    # 21. Email Login & Doctor-to-Patient Access Request Workflow
+    print("\n[Step 21] Testing Patient & Doctor Login by Email + Patient ID Lookup...")
+    email_login_pat = client.post("/auth/login", json={"username": patient_email, "password": password})
+    assert email_login_pat.status_code == 200, f"Patient email login failed: {email_login_pat.text}"
+    email_login_doc = client.post("/auth/login", json={"username": doctor_email, "password": password})
+    assert email_login_doc.status_code == 200, f"Doctor email login failed: {email_login_doc.text}"
+
+    lookup_resp = client.get(f"/doctor/patients/lookup?patient_id={pat_id}", headers=doc_headers)
+    assert lookup_resp.status_code == 200, f"Lookup failed: {lookup_resp.text}"
+    assert lookup_resp.json()["exists"] is True
+    assert lookup_resp.json()["patient_id"] == pat_id
+    print("  => Email login and exact Patient ID lookup succeeded [PASS]")
+
+    # 22. Doctor Submits Access Request -> Patient Sees Notifications & Rejects/Approves
+    print("\n[Step 22] Testing Doctor Access Request -> Patient Notifications & Reject/Approve...")
+    req1_resp = client.post(
+        "/doctor/access-requests",
+        headers=doc_headers,
+        json={"patient_id": pat_id, "reason": "Initial follow-up consultation", "permission_scope": "full"}
+    )
+    assert req1_resp.status_code == 200, f"Access request 1 failed: {req1_resp.text}"
+    req1_id = req1_resp.json()["request_id"]
+
+    pat_reqs = client.get("/patient/access-requests", headers=pat_headers)
+    assert pat_reqs.status_code == 200
+    assert any(r["id"] == req1_id and r["status"] == "pending" for r in pat_reqs.json()["requests"])
+
+    pat_notifs = client.get("/patient/notifications", headers=pat_headers)
+    assert pat_notifs.status_code == 200
+    assert pat_notifs.json()["pending_requests_count"] >= 1
+
+    rej_resp = client.post(f"/patient/access-requests/{req1_id}/reject", headers=pat_headers, json={"response_notes": "Not right now"})
+    assert rej_resp.status_code == 200
+    assert rej_resp.json()["request"]["status"] == "rejected"
+
+    # Second request approved with screenings_only & allow_downloads=False
+    req2_resp = client.post(
+        "/doctor/access-requests",
+        headers=doc_headers,
+        json={"patient_id": pat_id, "reason": "Screening trend check", "permission_scope": "screenings_only", "requested_duration_days": 30}
+    )
+    assert req2_resp.status_code == 200
+    req2_id = req2_resp.json()["request_id"]
+
+    app_resp = client.post(
+        f"/patient/access-requests/{req2_id}/approve",
+        headers=pat_headers,
+        json={"permission_scope": "screenings_only", "allow_downloads": False, "duration_days": 30, "response_notes": "View-only screening approval"}
+    )
+    assert app_resp.status_code == 200, f"Approve failed: {app_resp.text}"
+    assert app_resp.json()["request"]["status"] == "approved"
+    assert app_resp.json()["request"]["permission_scope"] == "screenings_only"
+    print("  => Doctor access requests, patient notifications, reject, and scoped approve passed [PASS]")
+
+    # 23. Enforcing Scope (screenings_only) & Download Restriction (allow_downloads=False)
+    print("\n[Step 23] Testing Scoped Permissions & View-Only Download Restrictions...")
+    scoped_analyses = client.get(f"/doctor/patients/{pat_id}/analyses", headers=doc_headers)
+    assert scoped_analyses.status_code == 200
+    assert scoped_analyses.json()["access_permissions"]["permission_scope"] == "screenings_only"
+    assert scoped_analyses.json()["access_permissions"]["allow_downloads"] is False
+
+    scoped_docs = client.get(f"/doctor/patients/{pat_id}/documents", headers=doc_headers)
+    assert scoped_docs.status_code == 403, f"Expected 403 for screenings_only docs, got {scoped_docs.status_code}"
+
+    blocked_dl_rep = client.get(f"/doctor/patients/{pat_id}/analyses/{analysis_id}/report", headers=doc_headers)
+    assert blocked_dl_rep.status_code == 403, f"Expected 403 when allow_downloads=False, got {blocked_dl_rep.status_code}"
+    print("  => Scoped documents blockade (403) and view-only download blockade (403) enforced [PASS]")
+
+    # 24. Time-Limited Access Expiration Auto-Enforcement
+    print("\n[Step 24] Testing Automatic Permission Expiration Enforcement...")
+    with database.get_connection() as conn:
+        conn.execute(
+            "UPDATE doctor_patient_access SET expires_at = '2020-01-01T00:00:00+00:00' WHERE patient_id = ? AND doctor_id = ?",
+            (pat_id, doctor_id),
+        )
+        conn.commit()
+    expired_check = client.get(f"/doctor/patients/{pat_id}/analyses", headers=doc_headers)
+    assert expired_check.status_code == 403, f"Expected 403 for expired grant, got {expired_check.status_code}"
+    # Re-grant full ongoing access for remaining admin tests
+    regrant = client.post(
+        "/patient/access-grants",
+        headers=pat_headers,
+        json={"doctor_id": doctor_id, "permission_scope": "full", "allow_downloads": True, "notes": "Restored"}
+    )
+    assert regrant.status_code == 200
+    print("  => Expired grant automatically revoked & rejected with 403 [PASS]")
+
+    # 25. Longitudinal Comparison PDF Report Generation
+    print("\n[Step 25] Testing Longitudinal Comparison PDF Report Download...")
+    analyze2_resp = client.post(
+        "/analyze-audio",
+        headers=pat_headers,
+        files={"file": ("test_voice_2.wav", make_wav(dur_s=4), "audio/wav")},
+        data={
+            "age_group": "60-69",
+            "gender": "Female",
+            "passage_task": "Cookie Theft Picture Description",
+            "device_type": "Laptop Microphone",
+            "environment": "Quiet Room"
+        }
+    )
+    assert analyze2_resp.status_code == 200, f"Second analysis failed: {analyze2_resp.text}"
+    analysis2_id = analyze2_resp.json()["analysis_id"]
+
+    cmp_pdf = client.get(
+        f"/patients/{pat_id}/compare/report?session_ids={analysis_id},{analysis2_id}",
+        headers=pat_headers
+    )
+    assert cmp_pdf.status_code == 200, f"Comparison PDF failed: {cmp_pdf.text}"
+    assert cmp_pdf.headers.get("content-type", "").startswith("application/pdf")
+    assert cmp_pdf.content[:4] == b"%PDF"
+    print(f"  => Longitudinal Comparison PDF generated ({len(cmp_pdf.content)} bytes) [PASS]")
+
+    # 26. Admin Authentication, Doctor Suspension/Activation & Security Summary
+    print("\n[Step 26] Testing Admin Login, Doctor Suspension/Reactivation & Zero-PHI Summary...")
+    adm_login = client.post("/auth/admin-login", json={"admin_secret": ADMIN_SECRET})
+    assert adm_login.status_code == 200, f"Admin login failed: {adm_login.text}"
+    adm_token = adm_login.json()["access_token"]
+    adm_headers = {"Authorization": f"Bearer {adm_token}"}
+
+    adm_sum = client.get("/admin/security-summary", headers=adm_headers)
+    assert adm_sum.status_code == 200
+    assert "ledger_integrity" in adm_sum.json()
+
+    adm_docs = client.get("/admin/doctors", headers=adm_headers)
+    assert adm_docs.status_code == 200
+    assert any(d["doctor_id"] == doctor_id for d in adm_docs.json()["doctors"])
+
+    susp_resp = client.post(f"/admin/doctors/{doctor_id}/suspend", headers=adm_headers, json={"notes": "Audit hold"})
+    assert susp_resp.status_code == 200
+
+    # Suspended doctor loses active access immediately
+    susp_doc_access = client.get(f"/doctor/patients/{pat_id}/analyses", headers=doc_headers)
+    assert susp_doc_access.status_code == 403, f"Suspended doctor should get 403, got {susp_doc_access.status_code}"
+
+    act_resp = client.post(f"/admin/doctors/{doctor_id}/activate", headers=adm_headers, json={"notes": "Reinstated"})
+    assert act_resp.status_code == 200
+    restored_doc_access = client.get(f"/doctor/patients/{pat_id}/analyses", headers=doc_headers)
+    assert restored_doc_access.status_code == 200
+    print("  => Admin suspension immediately blocked doctor and reactivation restored access [PASS]")
+
+    # 27. Strict Admin Privacy Enforcement (Zero PHI Access)
+    print("\n[Step 27] Verifying Admin Cannot Access Private Patient Records or Vault Files...")
+    adm_hist_det = client.get(f"/history/{analysis_id}", headers=adm_headers)
+    assert adm_hist_det.status_code == 403, f"Admin should be blocked from patient analysis detail, got {adm_hist_det.status_code}"
+
+    adm_rep = client.get(f"/history/{analysis_id}/report", headers=adm_headers)
+    assert adm_rep.status_code == 403, f"Admin should be blocked from patient PDF report, got {adm_rep.status_code}"
+
+    adm_cmp = client.get(f"/patients/{pat_id}/compare", headers=adm_headers)
+    assert adm_cmp.status_code == 403, f"Admin should be blocked from longitudinal compare, got {adm_cmp.status_code}"
+
+    try:
+        security_crypto.retrieve_decrypted_artifact("report", analysis_id, requesting_user={"id": 0, "role": "admin"})
+        assert False, "Admin should raise PermissionError on vault decryption"
+    except PermissionError:
+        pass
+    print("  => Admin strictly isolated from private patient medical records & vault files [PASS]")
+
     print("\n" + "=" * 70)
-    print("ALL 20 CLINICAL & SECURITY END-TO-END VERIFICATION STEPS PASSED!")
+    print("ALL 27 CLINICAL, RBAC, ADMIN & SECURITY END-TO-END STEPS PASSED!")
     print("=" * 70)
 
 if __name__ == "__main__":

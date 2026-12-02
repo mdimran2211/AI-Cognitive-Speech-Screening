@@ -32,7 +32,7 @@ from backend.linguistic_features import (
 from backend import database
 from backend import ledger
 from backend import security_crypto
-from backend.reports import generate_pdf_report
+from backend.reports import generate_pdf_report, generate_comparison_pdf_report
 from backend.auth import (
     hash_password, verify_password, create_access_token,
     get_current_user, get_optional_user, require_patient, require_doctor
@@ -192,6 +192,39 @@ class DoctorReviewRequest(BaseModel):
 class GrantAccessRequest(BaseModel):
     doctor_id: str
     notes: Optional[str] = ""
+    permission_scope: Optional[str] = "full"  # 'full', 'screenings_and_docs', 'screenings_only'
+    allow_downloads: Optional[bool] = True
+    duration_days: Optional[int] = None
+
+
+class DoctorAccessRequestCreate(BaseModel):
+    patient_id: str
+    reason: str
+    permission_scope: Optional[str] = "full"
+    requested_duration_days: Optional[int] = 30
+
+
+class AccessRequestApprovePayload(BaseModel):
+    permission_scope: Optional[str] = None
+    allow_downloads: Optional[bool] = True
+    duration_days: Optional[int] = None
+    response_notes: Optional[str] = ""
+
+
+class AccessRequestRejectPayload(BaseModel):
+    response_notes: Optional[str] = ""
+
+
+class AdminLoginRequest(BaseModel):
+    admin_secret: str
+
+
+class AdminDoctorActionRequest(BaseModel):
+    notes: Optional[str] = ""
+
+
+class AdminUserStatusRequest(BaseModel):
+    is_active: bool
 
 
 # ---------------------------------------------------------------------------
@@ -422,10 +455,66 @@ def register_doctor(req: DoctorRegisterRequest):
     }
 
 
+# Admin secret for administrative login & doctor verification — must be set via environment variable in production.
+_ADMIN_SECRET_RAW = os.environ.get("ADMIN_SECRET")
+_IS_PRODUCTION_ADMIN = os.environ.get("RENDER") or os.environ.get("PRODUCTION")
+_KNOWN_DEV_FALLBACK_ADMIN = "admin-dev-secret-change-in-prod"
+
+if _IS_PRODUCTION_ADMIN and not _ADMIN_SECRET_RAW:
+    raise RuntimeError(
+        "FATAL: ADMIN_SECRET environment variable is not set. "
+        "Production startup aborted to prevent use of a known development fallback. "
+        "Set ADMIN_SECRET in your Render Environment Variables before deploying."
+    )
+
+ADMIN_SECRET = _ADMIN_SECRET_RAW or _KNOWN_DEV_FALLBACK_ADMIN
+
+
+def _verify_admin_secret_value(secret_val: Optional[str]) -> bool:
+    import hmac as _hmac
+    if not secret_val:
+        return False
+    return _hmac.compare_digest(secret_val.encode("utf-8"), ADMIN_SECRET.encode("utf-8"))
+
+
+def require_admin_access(
+    x_admin_secret: Optional[str] = Header(None, alias="X-Admin-Secret"),
+    admin_secret_param: Optional[str] = Query(None, alias="x_admin_secret"),
+    current_user: Optional[Dict[str, Any]] = Depends(get_optional_user)
+) -> Dict[str, Any]:
+    if current_user and current_user.get("role") == "admin":
+        return current_user
+    if _verify_admin_secret_value(x_admin_secret or admin_secret_param):
+        return {"role": "admin", "username": "ADMIN", "id": 0}
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail="Administrator authorization required."
+    )
+
+
+def _require_verified_active_doctor(current_user: Dict[str, Any]) -> Dict[str, Any]:
+    """Verify doctor account is active and verified by an administrator."""
+    doc_id = current_user.get("doctor_id")
+    doc_prof = database.get_doctor_profile_by_doctor_id(doc_id) if doc_id else None
+    if not doc_prof or int(doc_prof.get("is_verified", 0)) != 1:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Your doctor account is pending administrative verification or not approved. Patient records cannot be accessed."
+        )
+    if doc_prof.get("verification_status") == "suspended":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Your doctor account has been suspended by an administrator."
+        )
+    return doc_prof
+
+
 @app.post("/auth/login")
 def login(req: LoginRequest):
-    username = req.username.strip().lower()
-    user = database.get_user_by_username(username)
+    ident = req.username.strip().lower()
+    user = database.get_user_by_username(ident)
+    if not user and "@" in ident:
+        user = database.get_user_by_email(ident)
     if not user or not verify_password(req.password, user["password_hash"]):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -433,7 +522,7 @@ def login(req: LoginRequest):
             headers={"WWW-Authenticate": "Bearer"}
         )
     if not user.get("is_active", 1):
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="This account is deactivated.")
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="This account is deactivated or suspended.")
 
     profile_info = {}
     token_payload = {
@@ -463,6 +552,56 @@ def login(req: LoginRequest):
             "email": user["email"],
             "role": user["role"],
             "profile": profile_info
+        }
+    }
+
+
+@app.post("/auth/admin-login")
+def admin_login(req: AdminLoginRequest):
+    """Authenticate an administrator using the server-side ADMIN_SECRET."""
+    if not _verify_admin_secret_value(req.admin_secret):
+        ledger.record_audit_event(
+            event_type="ADMIN_LOGIN_FAILED",
+            entity_id="SYSTEM-ADMIN",
+            actor_id="UNAUTHENTICATED",
+            payload_hash=ledger.compute_sha256("ADMIN_LOGIN_FAILED"),
+            metadata={"reason": "invalid_admin_secret"}
+        )
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Invalid administrator passphrase."
+        )
+
+    # Ensure there is a backing admin user row (or issue admin session token with user_id=0 fallback handled safely)
+    admin_user = database.get_user_by_username("system_admin")
+    if not admin_user:
+        # Create non-interactive placeholder admin user row with unusable random password hash
+        pwd_hash = hash_password(secrets.token_hex(32))
+        admin_uid = database.create_user("system_admin", "admin@voicecheck.local", pwd_hash, "admin")
+    else:
+        admin_uid = admin_user["id"]
+
+    token = create_access_token({
+        "user_id": admin_uid,
+        "username": "system_admin",
+        "role": "admin"
+    })
+    ledger.record_audit_event(
+        event_type="ADMIN_LOGIN_SUCCESS",
+        entity_id="SYSTEM-ADMIN",
+        actor_id="ADMIN",
+        payload_hash=ledger.compute_sha256(f"ADMIN_LOGIN:{admin_uid}"),
+        metadata={"action": "admin_login"}
+    )
+    return {
+        "access_token": token,
+        "token_type": "bearer",
+        "user": {
+            "id": admin_uid,
+            "username": "system_admin",
+            "email": "admin@voicecheck.local",
+            "role": "admin",
+            "profile": {"full_name": "System Administrator"}
         }
     }
 
@@ -500,8 +639,8 @@ def update_patient_profile_endpoint(
 
 @app.get("/patient/doctors")
 def get_available_doctors(current_user: Dict[str, Any] = Depends(require_patient)):
-    """List verified doctors available for patient access grants."""
-    return {"doctors": database.list_doctors()}
+    """List verified, active doctors available for patient access grants."""
+    return {"doctors": database.list_doctors(verified_only=True)}
 
 
 @app.get("/patient/access-grants")
@@ -516,26 +655,206 @@ def create_patient_access_grant(
     req: GrantAccessRequest,
     current_user: Dict[str, Any] = Depends(require_patient)
 ):
-    """Grant patient consent to a specific doctor to view reports and analyses."""
+    """Grant patient consent to a verified doctor with configurable scope and duration."""
     doc = database.get_doctor_profile_by_doctor_id(req.doctor_id)
     if not doc:
         raise HTTPException(status_code=404, detail="Doctor ID not found.")
-    database.grant_doctor_access(current_user["patient_id"], req.doctor_id, req.notes or "")
+    if int(doc.get("is_verified", 0)) != 1 or doc.get("verification_status") == "suspended":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access can only be granted to an administrator-verified, active doctor."
+        )
+    doc_user = database.get_user_by_id(doc["user_id"])
+    if not doc_user or not doc_user.get("is_active", 1):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="This doctor account is currently inactive or suspended."
+        )
 
-    # Phase 4: Record consent grant in cryptographic audit ledger
-    grant_payload_hash = ledger.compute_sha256(f"GRANT:{current_user['patient_id']}:{req.doctor_id}")
+    scope = req.permission_scope or "full"
+    allow_dl = True if req.allow_downloads is None else bool(req.allow_downloads)
+    duration_days = req.duration_days
+
+    database.grant_doctor_access(
+        current_user["patient_id"],
+        req.doctor_id,
+        req.notes or "",
+        permission_scope=scope,
+        allow_downloads=allow_dl,
+        duration_days=duration_days
+    )
+
+    # Record consent grant in cryptographic audit ledger
+    grant_payload_hash = ledger.compute_sha256(
+        f"GRANT:{current_user['patient_id']}:{req.doctor_id}:{scope}:{allow_dl}:{duration_days}"
+    )
     ledger.record_audit_event(
         event_type="DOCTOR_ACCESS_GRANTED",
         entity_id=f"ACCESS-{current_user['patient_id']}-{req.doctor_id}",
         actor_id=current_user["patient_id"],
         payload_hash=grant_payload_hash,
-        metadata={"doctor_id": req.doctor_id, "action": "granted"}
+        metadata={
+            "doctor_id": req.doctor_id,
+            "action": "granted",
+            "permission_scope": scope,
+            "allow_downloads": allow_dl,
+            "duration_days": duration_days
+        }
     )
 
     return {
         "message": f"Access successfully granted to Dr. {doc['full_name']}.",
         "doctor_id": req.doctor_id,
-        "status": "granted"
+        "status": "granted",
+        "permission_scope": scope,
+        "allow_downloads": allow_dl
+    }
+
+
+@app.get("/patient/access-requests")
+def list_patient_access_requests(current_user: Dict[str, Any] = Depends(require_patient)):
+    """List pending and historical doctor access requests received by this patient."""
+    requests = database.get_patient_access_requests(current_user["patient_id"])
+    pending_count = sum(1 for r in requests if r.get("status") == "pending")
+    return {"requests": requests, "pending_count": pending_count, "total": len(requests)}
+
+
+@app.post("/patient/access-requests/{request_id}/approve")
+def approve_patient_access_request(
+    request_id: int,
+    payload: AccessRequestApprovePayload = AccessRequestApprovePayload(),
+    current_user: Dict[str, Any] = Depends(require_patient)
+):
+    """Approve a doctor access request with configurable permission scope and duration."""
+    req = database.get_access_request_by_id(request_id)
+    if not req or req.get("patient_id") != current_user["patient_id"]:
+        raise HTTPException(status_code=404, detail="Access request not found.")
+    if req.get("status") != "pending":
+        raise HTTPException(status_code=400, detail=f"Access request has already been {req.get('status')}.")
+
+    doc = database.get_doctor_profile_by_doctor_id(req["doctor_id"])
+    if not doc or int(doc.get("is_verified", 0)) != 1 or doc.get("verification_status") == "suspended":
+        raise HTTPException(
+            status_code=403,
+            detail="Cannot approve request: this doctor account is not currently verified and active."
+        )
+
+    updated = database.respond_to_access_request(
+        request_id=request_id,
+        patient_id=current_user["patient_id"],
+        approve=True,
+        permission_scope=payload.permission_scope,
+        allow_downloads=True if payload.allow_downloads is None else bool(payload.allow_downloads),
+        duration_days=payload.duration_days,
+        response_notes=payload.response_notes or ""
+    )
+
+    ledger.record_audit_event(
+        event_type="ACCESS_REQUEST_APPROVED",
+        entity_id=f"ACCESS-{current_user['patient_id']}-{req['doctor_id']}",
+        actor_id=current_user["patient_id"],
+        payload_hash=ledger.compute_sha256(f"REQ_APPROVED:{request_id}:{current_user['patient_id']}:{req['doctor_id']}"),
+        metadata={
+            "request_id": request_id,
+            "doctor_id": req["doctor_id"],
+            "permission_scope": updated.get("permission_scope") if updated else "full",
+            "expires_at": updated.get("expires_at") if updated else None
+        }
+    )
+
+    return {
+        "message": f"Approved access for Dr. {doc['full_name']}.",
+        "request": updated
+    }
+
+
+@app.post("/patient/access-requests/{request_id}/reject")
+def reject_patient_access_request(
+    request_id: int,
+    payload: AccessRequestRejectPayload = AccessRequestRejectPayload(),
+    current_user: Dict[str, Any] = Depends(require_patient)
+):
+    """Reject a pending doctor access request."""
+    req = database.get_access_request_by_id(request_id)
+    if not req or req.get("patient_id") != current_user["patient_id"]:
+        raise HTTPException(status_code=404, detail="Access request not found.")
+    if req.get("status") != "pending":
+        raise HTTPException(status_code=400, detail=f"Access request has already been {req.get('status')}.")
+
+    updated = database.respond_to_access_request(
+        request_id=request_id,
+        patient_id=current_user["patient_id"],
+        approve=False,
+        response_notes=payload.response_notes or ""
+    )
+
+    ledger.record_audit_event(
+        event_type="ACCESS_REQUEST_REJECTED",
+        entity_id=f"ACCESS-{current_user['patient_id']}-{req['doctor_id']}",
+        actor_id=current_user["patient_id"],
+        payload_hash=ledger.compute_sha256(f"REQ_REJECTED:{request_id}:{current_user['patient_id']}:{req['doctor_id']}"),
+        metadata={"request_id": request_id, "doctor_id": req["doctor_id"]}
+    )
+
+    return {"message": "Doctor access request rejected.", "request": updated}
+
+
+@app.get("/patient/notifications")
+def get_patient_notifications(current_user: Dict[str, Any] = Depends(require_patient)):
+    """Provide plain-English notifications of pending access requests and recent record activity."""
+    pid = current_user["patient_id"]
+    requests = database.get_patient_access_requests(pid)
+    pending_reqs = [r for r in requests if r.get("status") == "pending"]
+
+    pat_analyses = database.get_analyses(patient_id=pid)
+    pat_analysis_ids = {f"ANALYSIS-{a['id']}" for a in pat_analyses}
+    pat_docs = database.get_patient_documents(pid)
+    pat_doc_ids = {f"DOCUMENT-{d['id']}" for d in pat_docs}
+
+    all_events = ledger.get_audit_trail(limit=60)
+    notifications = []
+    for r in pending_reqs:
+        notifications.append({
+            "type": "pending_request",
+            "title": f"Access Request from Dr. {r.get('doctor_name', r['doctor_id'])}",
+            "message": f"Reason: {r.get('reason') or 'Clinical review'} (Requested scope: {r.get('permission_scope')}, {r.get('requested_duration_days')} days).",
+            "timestamp": r.get("created_at"),
+            "request_id": r.get("id")
+        })
+
+    friendly_event_map = {
+        "DOCTOR_REPORT_ACCESSED": "A doctor viewed or downloaded your screening report",
+        "DOCTOR_VIEWED_RECORDS": "A doctor viewed your screening history",
+        "DOCTOR_DOCUMENT_ACCESSED": "A doctor downloaded your shared medical document",
+        "DOCTOR_REVIEW_SAVED": "A doctor added observations and recommendations",
+        "DOCTOR_ACCESS_GRANTED": "Doctor access permission granted",
+        "DOCTOR_ACCESS_REVOKED": "Doctor access permission revoked",
+        "ACCESS_REQUEST_APPROVED": "Doctor access request approved",
+        "ACCESS_REQUEST_REJECTED": "Doctor access request rejected",
+        "REPORT_GENERATED": "Screening PDF report generated",
+        "DOCUMENT_UPLOADED": "Medical document encrypted and uploaded",
+        "DOCUMENT_DOWNLOADED": "Medical document downloaded"
+    }
+
+    for ev in all_events:
+        ent = ev.get("entity_id", "")
+        actor = ev.get("actor_id", "")
+        if actor == pid or ent in pat_analysis_ids or ent in pat_doc_ids or ent.startswith(f"ACCESS-{pid}-"):
+            ev_type = ev.get("event_type", "")
+            if ev_type in friendly_event_map:
+                notifications.append({
+                    "type": "activity",
+                    "title": friendly_event_map[ev_type],
+                    "message": f"Actor: {actor} • Record: {ent}",
+                    "timestamp": ev.get("timestamp"),
+                    "event_type": ev_type
+                })
+        if len(notifications) >= 20:
+            break
+
+    return {
+        "pending_requests_count": len(pending_reqs),
+        "notifications": notifications
     }
 
 
@@ -677,6 +996,14 @@ def download_patient_document(
             detail=f"Could not decrypt document artifact: {exc}"
         )
 
+    ledger.record_audit_event(
+        event_type="DOCUMENT_DOWNLOADED",
+        entity_id=f"DOCUMENT-{doc_id}",
+        actor_id=current_user["patient_id"],
+        payload_hash=ledger.compute_sha256(plaintext),
+        metadata={"document_id": doc_id, "filename": doc.get("original_name")}
+    )
+
     return Response(
         content=plaintext,
         media_type=doc.get("mime_type", "application/octet-stream"),
@@ -742,9 +1069,72 @@ def update_doctor_profile_endpoint(
     return {"message": "Doctor profile updated successfully.", "profile": updated}
 
 
+@app.get("/doctor/patients/lookup")
+def doctor_lookup_patient(
+    patient_id: str,
+    current_user: Dict[str, Any] = Depends(require_doctor)
+):
+    """Exact Patient ID lookup for verified doctors to initiate an access request."""
+    _require_verified_active_doctor(current_user)
+    match = database.lookup_patient_for_request(patient_id.strip())
+    if not match:
+        return {"exists": False, "patient_id": patient_id.strip()}
+    return match
+
+
+@app.post("/doctor/access-requests")
+def doctor_create_access_request(
+    req: DoctorAccessRequestCreate,
+    current_user: Dict[str, Any] = Depends(require_doctor)
+):
+    """Submit an explicit clinical access request to a patient by exact Patient ID."""
+    _require_verified_active_doctor(current_user)
+    doc_id = current_user["doctor_id"]
+    patient = database.get_patient_profile_by_patient_id(req.patient_id.strip())
+    if not patient:
+        raise HTTPException(status_code=404, detail="Patient ID not found.")
+    if req.permission_scope not in ("full", "screenings_only"):
+        raise HTTPException(status_code=400, detail="Invalid permission scope.")
+
+    request_id = database.create_access_request(
+        doctor_id=doc_id,
+        patient_id=patient["patient_id"],
+        reason=req.reason.strip(),
+        permission_scope=req.permission_scope,
+        requested_duration_days=req.requested_duration_days,
+    )
+    ledger.record_audit_event(
+        event_type="ACCESS_REQUEST_CREATED",
+        entity_id=f"PATIENT-{patient['patient_id']}",
+        actor_id=doc_id,
+        payload_hash=ledger.compute_sha256(f"REQ_CREATED:{request_id}:{doc_id}:{patient['patient_id']}"),
+        metadata={
+            "patient_id": patient["patient_id"],
+            "doctor_id": doc_id,
+            "request_id": request_id,
+            "permission_scope": req.permission_scope,
+        },
+    )
+    return {
+        "message": f"Access request sent to {patient['patient_id']}. Patient approval is required before access.",
+        "request_id": request_id,
+        "patient_id": patient["patient_id"],
+        "status": "pending",
+    }
+
+
+@app.get("/doctor/access-requests")
+def doctor_list_access_requests(current_user: Dict[str, Any] = Depends(require_doctor)):
+    """List access requests submitted by this doctor."""
+    _require_verified_active_doctor(current_user)
+    reqs = database.get_doctor_access_requests(current_user["doctor_id"])
+    return {"requests": reqs, "total": len(reqs)}
+
+
 @app.get("/doctor/patients")
 def get_authorized_patients(current_user: Dict[str, Any] = Depends(require_doctor)):
     """List all patients who have granted active consent to this doctor."""
+    _require_verified_active_doctor(current_user)
     patients = database.get_doctor_authorized_patients(current_user["doctor_id"])
     return {"patients": patients, "total": len(patients)}
 
@@ -755,17 +1145,31 @@ def get_authorized_patient_analyses(
     current_user: Dict[str, Any] = Depends(require_doctor)
 ):
     """Retrieve speech screenings for an authorized patient."""
-    if not database.check_doctor_patient_access(current_user["doctor_id"], patient_id):
+    _require_verified_active_doctor(current_user)
+    if not database.check_doctor_patient_access(current_user["doctor_id"], patient_id, required_scope="analyses"):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail=f"Access denied: Patient {patient_id} has not granted active viewing consent to your doctor account."
         )
     patient_prof = database.get_patient_profile_by_patient_id(patient_id)
     analyses = database.get_analyses(patient_id=patient_id)
+    access_details = database.get_doctor_patient_access_details(current_user["doctor_id"], patient_id)
+    ledger.record_audit_event(
+        event_type="DOCTOR_VIEWED_RECORDS",
+        entity_id=f"PATIENT-{patient_id}",
+        actor_id=current_user["doctor_id"],
+        payload_hash=ledger.compute_sha256(f"VIEWED:{current_user['doctor_id']}:{patient_id}:{len(analyses)}"),
+        metadata={"patient_id": patient_id, "record_count": len(analyses)},
+    )
     return {
         "patient": patient_prof,
         "analyses": analyses,
-        "total": len(analyses)
+        "total": len(analyses),
+        "access_permissions": {
+            "permission_scope": (access_details or {}).get("permission_scope", "full"),
+            "allow_downloads": bool((access_details or {}).get("allow_downloads", 1)),
+            "expires_at": (access_details or {}).get("expires_at"),
+        },
     }
 
 
@@ -776,7 +1180,8 @@ def get_authorized_patient_analysis_detail(
     current_user: Dict[str, Any] = Depends(require_doctor)
 ):
     """Retrieve detailed acoustic and linguistic features of an authorized patient analysis."""
-    if not database.check_doctor_patient_access(current_user["doctor_id"], patient_id):
+    _require_verified_active_doctor(current_user)
+    if not database.check_doctor_patient_access(current_user["doctor_id"], patient_id, required_scope="analyses"):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail=f"Access denied: Patient {patient_id} has not granted active consent to your doctor account."
@@ -794,10 +1199,11 @@ def download_authorized_patient_report(
     current_user: Dict[str, Any] = Depends(require_doctor)
 ):
     """Generate and stream PDF report for an authorized patient's analysis."""
-    if not database.check_doctor_patient_access(current_user["doctor_id"], patient_id):
+    _require_verified_active_doctor(current_user)
+    if not database.check_doctor_patient_access(current_user["doctor_id"], patient_id, required_scope="analyses", require_download=True):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail=f"Access denied: Patient {patient_id} has not granted active consent to your doctor account."
+            detail=f"Access denied: Download permission is disabled, expired, or not granted by Patient {patient_id}."
         )
     item = database.get_analysis_by_id(analysis_id)
     if not item or item.get("patient_id") != patient_id:
@@ -855,10 +1261,11 @@ def get_authorized_patient_documents(
     current_user: Dict[str, Any] = Depends(require_doctor)
 ):
     """Retrieve shared medical documents for an authorized patient."""
-    if not database.check_doctor_patient_access(current_user["doctor_id"], patient_id):
+    _require_verified_active_doctor(current_user)
+    if not database.check_doctor_patient_access(current_user["doctor_id"], patient_id, required_scope="documents"):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail=f"Access denied: Patient {patient_id} has not granted active consent to your doctor account."
+            detail=f"Access denied: Patient {patient_id} has not granted document access consent or access has expired."
         )
     docs = database.get_patient_documents(patient_id)
     return {"documents": docs, "total": len(docs)}
@@ -871,10 +1278,11 @@ def download_authorized_patient_document(
     current_user: Dict[str, Any] = Depends(require_doctor)
 ):
     """Decrypt and stream a patient medical document for an authorized doctor."""
-    if not database.check_doctor_patient_access(current_user["doctor_id"], patient_id):
+    _require_verified_active_doctor(current_user)
+    if not database.check_doctor_patient_access(current_user["doctor_id"], patient_id, required_scope="documents", require_download=True):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail=f"Access denied: Patient {patient_id} has not granted active consent to your doctor account."
+            detail=f"Access denied: Patient {patient_id} has not granted active document download consent or consent has expired."
         )
     doc = database.get_patient_document_by_id(doc_id)
     if not doc or doc.get("patient_id") != patient_id:
@@ -1412,6 +1820,11 @@ def get_history_detail(
                     status_code=status.HTTP_403_FORBIDDEN,
                     detail=f"Access denied: Patient {rec_pid} has not granted active consent."
                 )
+        else:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Access denied: Administrative or unprivileged roles do not grant automatic access to private patient records."
+            )
     return item
 
 
@@ -1436,10 +1849,10 @@ def delete_history_item(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Forbidden: Doctors cannot delete patient records."
             )
-        if current_user["role"] == "patient" and current_user.get("patient_id") != rec_pid:
+        if current_user["role"] != "patient" or current_user.get("patient_id") != rec_pid:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
-                detail="Forbidden: Cannot delete records belonging to another patient."
+                detail="Forbidden: Only the owning patient may delete their personal record."
             )
 
     success = database.delete_analysis(analysis_id)
@@ -1488,8 +1901,11 @@ def update_analysis_notes(
             raise HTTPException(status_code=401, detail="Authentication required to update notes.")
         if current_user["role"] == "patient" and current_user.get("patient_id") != rec_pid:
             raise HTTPException(status_code=403, detail="Forbidden: Cannot edit notes for another patient.")
-        if current_user["role"] == "doctor" and not database.check_doctor_patient_access(current_user["doctor_id"], rec_pid):
-            raise HTTPException(status_code=403, detail="Forbidden: Patient has not granted active consent.")
+        elif current_user["role"] == "doctor":
+            if not database.check_doctor_patient_access(current_user["doctor_id"], rec_pid):
+                raise HTTPException(status_code=403, detail="Forbidden: Patient has not granted active consent.")
+        elif current_user["role"] != "patient":
+            raise HTTPException(status_code=403, detail="Forbidden: Administrative role cannot edit private patient notes.")
 
     success = database.update_notes(analysis_id, notes, feedback)
     return {"message": "Notes saved successfully.", "id": analysis_id}
@@ -1518,11 +1934,16 @@ def download_pdf_report(
                     detail="Access denied: You can only download your own reports."
                 )
         elif current_user["role"] == "doctor":
-            if not database.check_doctor_patient_access(current_user["doctor_id"], rec_pid):
+            if not database.check_doctor_patient_access(current_user["doctor_id"], rec_pid, require_download=True):
                 raise HTTPException(
                     status_code=status.HTTP_403_FORBIDDEN,
-                    detail=f"Access denied: Patient {rec_pid} has not granted active consent."
+                    detail=f"Access denied: Patient {rec_pid} has not granted active download consent."
                 )
+        else:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Access denied: Administrative role does not grant automatic access to private patient reports."
+            )
 
     # Phase 5: Retrieve through access-controlled AES-256-GCM decryption
     try:
@@ -1834,24 +2255,14 @@ def batch_analyze(files: List[UploadFile] = File(...)):
 
 
 # ---------------------------------------------------------------------------
-# Pre-Security Fix: Admin-Only Doctor Verification
+# Administrative Dashboard & Doctor Verification Endpoints
 # ---------------------------------------------------------------------------
-# Admin secret for doctor verification — must be set via environment variable in production.
-# In development (no env var), a known fallback is used for local convenience only.
-# In production (RENDER=true or PRODUCTION=true), startup will abort if ADMIN_SECRET is absent.
-_ADMIN_SECRET_RAW = os.environ.get("ADMIN_SECRET")
-_IS_PRODUCTION_ADMIN = os.environ.get("RENDER") or os.environ.get("PRODUCTION")
 
-_KNOWN_DEV_FALLBACK_ADMIN = "admin-dev-secret-change-in-prod"
-
-if _IS_PRODUCTION_ADMIN and not _ADMIN_SECRET_RAW:
-    raise RuntimeError(
-        "FATAL: ADMIN_SECRET environment variable is not set. "
-        "Production startup aborted to prevent use of a known development fallback. "
-        "Set ADMIN_SECRET in your Render Environment Variables before deploying."
-    )
-
-ADMIN_SECRET = _ADMIN_SECRET_RAW or _KNOWN_DEV_FALLBACK_ADMIN
+@app.get("/admin/doctors")
+def admin_list_doctors(_admin: Dict[str, Any] = Depends(require_admin_access)):
+    """List all registered doctors and their verification/active statuses."""
+    doctors = database.list_all_doctors_admin()
+    return {"doctors": doctors, "total": len(doctors)}
 
 
 @app.post("/admin/doctors/{doctor_id}/verify")
@@ -1864,18 +2275,9 @@ def admin_verify_doctor(
     """Admin-only endpoint to verify (activate) a doctor account.
     Requires either: a valid admin JWT with role='admin', or the ADMIN_SECRET header.
     """
-    import hmac as _hmac
-    import os as _os
-
-    # Accept either an admin-role JWT or a raw ADMIN_SECRET header
-    authorized = False
-    if current_user and current_user.get("role") == "admin":
+    authorized = bool(current_user and current_user.get("role") == "admin")
+    if not authorized and _verify_admin_secret_value(x_admin_secret or admin_secret_param):
         authorized = True
-    secret_val = x_admin_secret or admin_secret_param
-    if not authorized and secret_val:
-        provided = secret_val.encode()
-        expected = ADMIN_SECRET.encode()
-        authorized = _hmac.compare_digest(provided, expected)
     if not authorized:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -1886,9 +2288,8 @@ def admin_verify_doctor(
     if not doc:
         raise HTTPException(status_code=404, detail=f"Doctor {doctor_id} not found.")
 
-    success = database.verify_doctor(doctor_id)
+    database.verify_doctor(doctor_id)
 
-    # Phase 4: Record doctor verification in cryptographic audit ledger
     verify_payload_hash = ledger.compute_sha256(f"VERIFIED:{doctor_id}")
     ledger.record_audit_event(
         event_type="DOCTOR_VERIFIED",
@@ -1902,6 +2303,95 @@ def admin_verify_doctor(
         "message": f"Doctor {doctor_id} ({doc['full_name']}) has been verified.",
         "doctor_id": doctor_id,
         "is_verified": True
+    }
+
+
+@app.post("/admin/doctors/{doctor_id}/{action}")
+def admin_manage_doctor(
+    doctor_id: str,
+    action: str,
+    req: AdminDoctorActionRequest = AdminDoctorActionRequest(),
+    admin_user: Dict[str, Any] = Depends(require_admin_access)
+):
+    """Admin-only endpoint to reject, suspend, or activate a doctor account."""
+    act = action.strip().lower()
+    if act not in ("reject", "suspend", "activate"):
+        raise HTTPException(status_code=400, detail="Unsupported action. Use reject, suspend, or activate.")
+
+    updated = database.update_doctor_admin_status(doctor_id, act, req.notes or "")
+    if not updated:
+        raise HTTPException(status_code=404, detail=f"Doctor {doctor_id} not found.")
+
+    event_name = {
+        "reject": "DOCTOR_REJECTED",
+        "suspend": "DOCTOR_SUSPENDED",
+        "activate": "DOCTOR_ACTIVATED"
+    }[act]
+    ledger.record_audit_event(
+        event_type=event_name,
+        entity_id=f"DOCTOR-{doctor_id}",
+        actor_id=admin_user.get("username", "ADMIN"),
+        payload_hash=ledger.compute_sha256(f"{event_name}:{doctor_id}"),
+        metadata={"doctor_id": doctor_id, "action": act, "verification_status": updated.get("verification_status")}
+    )
+
+    return {
+        "message": f"Doctor {doctor_id} status updated: {updated.get('verification_status')}.",
+        "doctor": updated
+    }
+
+
+@app.get("/admin/users")
+def admin_list_users(_admin: Dict[str, Any] = Depends(require_admin_access)):
+    """List user accounts metadata (non-PHI, no password hashes)."""
+    users = database.list_all_users_admin()
+    return {"users": users, "total": len(users)}
+
+
+@app.post("/admin/users/{user_id}/status")
+def admin_set_user_status(
+    user_id: int,
+    req: AdminUserStatusRequest,
+    admin_user: Dict[str, Any] = Depends(require_admin_access)
+):
+    """Activate or deactivate a non-admin user account."""
+    target = database.get_user_by_id(user_id)
+    if not target:
+        raise HTTPException(status_code=404, detail="User account not found.")
+    if target.get("role") == "admin":
+        raise HTTPException(status_code=400, detail="Cannot deactivate an administrator account.")
+
+    database.set_user_active_status(user_id, 1 if req.is_active else 0)
+    ev_type = "USER_ACCOUNT_ACTIVATED" if req.is_active else "USER_ACCOUNT_SUSPENDED"
+    ledger.record_audit_event(
+        event_type=ev_type,
+        entity_id=f"USER-{user_id}",
+        actor_id=admin_user.get("username", "ADMIN"),
+        payload_hash=ledger.compute_sha256(f"{ev_type}:{user_id}"),
+        metadata={"target_user_id": user_id, "is_active": req.is_active}
+    )
+    return {"message": f"User #{user_id} account status updated.", "is_active": req.is_active}
+
+
+@app.get("/admin/security-summary")
+def admin_security_summary(_admin: Dict[str, Any] = Depends(require_admin_access)):
+    """Administrative system health, vault summary, and audit chain integrity (zero PHI)."""
+    chain = ledger.verify_ledger_chain()
+    vault = security_crypto.get_vault_summary()
+    users = database.list_all_users_admin()
+    doctors = database.list_all_doctors_admin()
+    events = ledger.get_audit_trail(limit=30)
+    return {
+        "ledger_integrity": chain,
+        "vault_status": vault,
+        "counts": {
+            "total_users": len(users),
+            "patients": sum(1 for u in users if u.get("role") == "patient"),
+            "doctors": len(doctors),
+            "pending_doctors": sum(1 for d in doctors if int(d.get("is_verified", 0)) == 0 and d.get("verification_status") != "suspended"),
+            "verified_doctors": sum(1 for d in doctors if int(d.get("is_verified", 0)) == 1 and int(d.get("is_active", 1)) == 1),
+        },
+        "recent_security_events": events
     }
 
 
@@ -2011,7 +2501,11 @@ def _condition_warnings(session_a: dict, session_b: dict) -> List[str]:
     return warnings
 
 
-def _assert_longitudinal_access(patient_id: str, current_user: Optional[Dict[str, Any]]):
+def _assert_longitudinal_access(
+    patient_id: str,
+    current_user: Optional[Dict[str, Any]],
+    require_download: bool = False
+):
     """Raise 401/403 if the caller is not allowed to access this patient's longitudinal data."""
     if not current_user:
         raise HTTPException(
@@ -2025,12 +2519,20 @@ def _assert_longitudinal_access(patient_id: str, current_user: Optional[Dict[str
                 detail="You can only access your own longitudinal records."
             )
     elif current_user["role"] == "doctor":
-        if not database.check_doctor_patient_access(current_user["doctor_id"], patient_id):
+        if not database.check_doctor_patient_access(
+            current_user.get("doctor_id", ""),
+            patient_id,
+            require_download=require_download
+        ):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
-                detail=f"Access denied: Patient {patient_id} has not granted consent."
+                detail=f"Access denied: Verified active consent from patient {patient_id} is required."
             )
-    # admin role can pass through (future use)
+    else:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access denied: Administrative or unprivileged role cannot view private longitudinal records."
+        )
 
 
 @app.get("/patients/{patient_id}/longitudinal")
@@ -2059,24 +2561,12 @@ def get_longitudinal_sessions(
     }
 
 
-@app.get("/patients/{patient_id}/compare")
-def compare_longitudinal_sessions(
-    patient_id: str,
-    session_ids: Optional[str] = Query(None, description="Comma-separated list of session IDs to compare"),
-    current_user: Optional[Dict[str, Any]] = Depends(get_optional_user)
-):
-    """Compare two or more screening sessions side-by-side with delta calculations.
-    Access: authenticated patient (own records) OR doctor with active consent grant.
-    Query param: session_ids=1,3,5 (comma-separated analysis IDs)
-    """
-    _assert_longitudinal_access(patient_id, current_user)
-
-    # Verify patient exists
+def _compute_comparison_payload(patient_id: str, session_ids: Optional[str]) -> Dict[str, Any]:
+    """Shared longitudinal comparison calculation for JSON API and downloadable PDF report."""
     patient_prof = database.get_patient_profile_by_patient_id(patient_id)
     if not patient_prof:
         raise HTTPException(status_code=404, detail=f"Patient {patient_id} not found.")
 
-    # Parse session IDs
     if not session_ids:
         raise HTTPException(
             status_code=400,
@@ -2090,7 +2580,6 @@ def compare_longitudinal_sessions(
     if len(id_list) < 2:
         raise HTTPException(status_code=400, detail="Please provide at least 2 session IDs to compare.")
 
-    # Remove duplicates while preserving order
     seen = set()
     unique_ids = []
     for sid in id_list:
@@ -2099,7 +2588,6 @@ def compare_longitudinal_sessions(
             seen.add(sid)
 
     sessions_raw = database.get_sessions_by_ids(unique_ids, patient_id)
-
     if len(sessions_raw) < 2:
         raise HTTPException(
             status_code=404,
@@ -2107,8 +2595,6 @@ def compare_longitudinal_sessions(
         )
 
     sessions = [_build_session_summary(s) for s in sessions_raw]
-
-    # Build consecutive pairwise comparisons
     comparisons = []
     for i in range(len(sessions) - 1):
         sess_a = sessions[i]
@@ -2144,11 +2630,61 @@ def compare_longitudinal_sessions(
 
     return {
         "patient_id": patient_id,
+        "patient_profile": patient_prof,
         "total_sessions": len(sessions),
         "sessions": sessions,
         "comparisons": comparisons,
         "disclaimer": LONGITUDINAL_DISCLAIMER,
     }
+
+
+@app.get("/patients/{patient_id}/compare")
+def compare_longitudinal_sessions(
+    patient_id: str,
+    session_ids: Optional[str] = Query(None, description="Comma-separated list of session IDs to compare"),
+    current_user: Optional[Dict[str, Any]] = Depends(get_optional_user)
+):
+    """Compare two or more screening sessions side-by-side with delta calculations.
+    Access: authenticated patient (own records) OR verified doctor with active consent grant.
+    Query param: session_ids=1,3,5 (comma-separated analysis IDs)
+    """
+    _assert_longitudinal_access(patient_id, current_user)
+    payload = _compute_comparison_payload(patient_id, session_ids)
+    payload.pop("patient_profile", None)
+    return payload
+
+
+@app.get("/patients/{patient_id}/compare/report")
+def download_comparison_report_pdf(
+    patient_id: str,
+    session_ids: Optional[str] = Query(None, description="Comma-separated list of session IDs to compare"),
+    current_user: Optional[Dict[str, Any]] = Depends(get_optional_user)
+):
+    """Generate and stream a downloadable PDF report comparing multiple longitudinal screenings."""
+    _assert_longitudinal_access(patient_id, current_user, require_download=True)
+    payload = _compute_comparison_payload(patient_id, session_ids)
+    patient_prof = payload.pop("patient_profile", None)
+    pdf_bytes = generate_comparison_pdf_report(payload, patient_prof)
+
+    actor_id = (
+        current_user.get("doctor_id")
+        if current_user and current_user.get("role") == "doctor"
+        else (current_user.get("patient_id") if current_user else "SYSTEM")
+    )
+    ledger.record_audit_event(
+        event_type="COMPARISON_REPORT_DOWNLOADED",
+        entity_id=f"COMPARE-{patient_id}",
+        actor_id=actor_id or "SYSTEM",
+        payload_hash=ledger.compute_sha256(pdf_bytes),
+        metadata={"patient_id": patient_id, "session_ids": session_ids}
+    )
+
+    filename = f"VoiceCheck_Comparison_{patient_id}.pdf"
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'}
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -2192,7 +2728,10 @@ def get_audit_trail_endpoint(
     elif role == "patient":
         pid = current_user.get("patient_id")
         pat_analyses = database.get_analyses(patient_id=pid)
+        pat_docs = database.get_patient_documents(pid)
         pat_entity_ids = {f"ANALYSIS-{a['id']}" for a in pat_analyses}
+        pat_entity_ids.update({f"DOCUMENT-{d['id']}" for d in pat_docs})
+        pat_entity_ids.add(f"COMPARE-{pid}")
         filtered = []
         for e in all_events:
             ent = e.get("entity_id", "")
@@ -2209,7 +2748,10 @@ def get_audit_trail_endpoint(
         for p in auth_pids:
             for a in database.get_analyses(patient_id=p):
                 auth_entity_ids.add(f"ANALYSIS-{a['id']}")
+            for d in database.get_patient_documents(p):
+                auth_entity_ids.add(f"DOCUMENT-{d['id']}")
             auth_entity_ids.add(f"ACCESS-{p}-{did}")
+            auth_entity_ids.add(f"COMPARE-{p}")
 
         filtered = []
         for e in all_events:
@@ -2252,10 +2794,14 @@ def verify_report_authenticity(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Authentication required to verify patient reports."
             )
-        if current_user["role"] == "patient" and current_user.get("patient_id") != rec_pid:
-            raise HTTPException(status_code=403, detail="Forbidden: You can only verify your own reports.")
-        if current_user["role"] == "doctor" and not database.check_doctor_patient_access(current_user["doctor_id"], rec_pid):
-            raise HTTPException(status_code=403, detail="Forbidden: Patient has not granted active consent.")
+        if current_user["role"] == "patient":
+            if current_user.get("patient_id") != rec_pid:
+                raise HTTPException(status_code=403, detail="Forbidden: You can only verify your own reports.")
+        elif current_user["role"] == "doctor":
+            if not database.check_doctor_patient_access(current_user["doctor_id"], rec_pid):
+                raise HTTPException(status_code=403, detail="Forbidden: Patient has not granted active consent.")
+        else:
+            raise HTTPException(status_code=403, detail="Forbidden: Administrative role does not verify private patient reports.")
 
     if file and file.filename:
         file_bytes = read_upload_contents(file, MAX_FILE_SIZE)
@@ -2267,6 +2813,16 @@ def verify_report_authenticity(
             file_bytes = generate_pdf_report(item)
 
     verification = ledger.verify_report_integrity(analysis_id, file_bytes)
+    ledger.record_audit_event(
+        event_type="REPORT_INTEGRITY_VERIFIED",
+        entity_id=f"ANALYSIS-{analysis_id}",
+        actor_id=(
+            current_user.get("patient_id") or current_user.get("doctor_id") or current_user.get("username")
+            if current_user else "PUBLIC_LEGACY"
+        ),
+        payload_hash=verification.get("calculated_hash", ledger.compute_sha256(file_bytes)),
+        metadata={"analysis_id": analysis_id, "status": verification.get("status")}
+    )
     return verification
 
 
@@ -2284,10 +2840,14 @@ def get_report_hash_info(
     if rec_pid:
         if not current_user:
             raise HTTPException(status_code=401, detail="Authentication required.")
-        if current_user["role"] == "patient" and current_user.get("patient_id") != rec_pid:
-            raise HTTPException(status_code=403, detail="Forbidden.")
-        if current_user["role"] == "doctor" and not database.check_doctor_patient_access(current_user["doctor_id"], rec_pid):
-            raise HTTPException(status_code=403, detail="Forbidden.")
+        if current_user["role"] == "patient":
+            if current_user.get("patient_id") != rec_pid:
+                raise HTTPException(status_code=403, detail="Forbidden.")
+        elif current_user["role"] == "doctor":
+            if not database.check_doctor_patient_access(current_user["doctor_id"], rec_pid):
+                raise HTTPException(status_code=403, detail="Forbidden.")
+        else:
+            raise HTTPException(status_code=403, detail="Forbidden: Administrative role cannot access private patient report hashes.")
 
     entity_id = f"ANALYSIS-{analysis_id}"
     events = ledger.get_audit_trail(entity_id=entity_id, limit=10)

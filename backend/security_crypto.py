@@ -499,10 +499,20 @@ def retrieve_decrypted_artifact(
                 raise PermissionError("Access denied: You can only decrypt your own personal artifacts.")
         elif role == "doctor":
             from backend.database import check_doctor_patient_access
-            if not check_doctor_patient_access(requesting_user["doctor_id"], rec_pid):
-                raise PermissionError(f"Access denied: Patient {rec_pid} has not granted active consent.")
+            req_scope = "documents" if artifact_type == "document" else "screenings"
+            if not check_doctor_patient_access(
+                requesting_user.get("doctor_id", ""),
+                rec_pid,
+                required_scope=req_scope,
+                require_download=True
+            ):
+                raise PermissionError(
+                    f"Access denied: Verified active consent with download permission is required for patient {rec_pid}."
+                )
         elif role == "admin":
-            pass  # Authorized system admin
+            raise PermissionError(
+                "Access denied: Administrative role does not grant automatic access to private patient medical records."
+            )
         else:
             raise PermissionError("Access denied.")
 

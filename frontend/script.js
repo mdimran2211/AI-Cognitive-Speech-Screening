@@ -209,7 +209,9 @@ const TAB_ALIASES = {
     "profile": "patient",
     "doctor": "doctor",
     "doctor-dashboard": "doctor",
-    "clinic": "doctor"
+    "clinic": "doctor",
+    "admin": "admin",
+    "admin-console": "admin"
 };
 
 function resolveTab(rawTab) {
@@ -249,7 +251,8 @@ function switchTab(rawTabId, updateHash = true) {
         "system": "App Status",
         "help": "Help & FAQs",
         "patient": "Patient Clinical Portal",
-        "doctor": "Doctor Clinical Workspace"
+        "doctor": "Doctor Clinical Workspace",
+        "admin": "Clinic Admin Console"
     };
     const sectionNames = {
         "home": "Home",
@@ -263,7 +266,8 @@ function switchTab(rawTabId, updateHash = true) {
         "system": "Diagnostics",
         "help": "Support",
         "patient": "Clinical Portal",
-        "doctor": "Clinical Portal"
+        "doctor": "Clinical Portal",
+        "admin": "Administration"
     };
 
     if (breadcrumbPage) breadcrumbPage.textContent = pageNames[tabId] || "Voice Screening";
@@ -290,6 +294,7 @@ function switchTab(rawTabId, updateHash = true) {
     if (tabId === "system") checkSystemHealth();
     if (tabId === "patient") loadPatientPortal();
     if (tabId === "doctor") loadDoctorDashboard();
+    if (tabId === "admin") loadAdminDashboard();
 
     window.scrollTo({ top: 0, behavior: "smooth" });
 }
@@ -1218,6 +1223,7 @@ function renderCompareCard(d) {
 // -------------------------------------------------------------
 let currentLongitudinalSessions = [];
 let activeLongitudinalPatientId = null;
+let lastComparedSessionIds = [];
 
 async function initLongitudinalCompare(preselectedPatientId = null) {
     const title = document.getElementById("longitudinalPatientTitle");
@@ -1422,8 +1428,8 @@ async function runLongitudinalComparison(patientId, sessionIds) {
                 { key: "wpm", label: "Speech Rate (Words Per Minute)", unit: "WPM", context: "Articulatory pace and flow; influenced by cognitive processing and task familiarity." },
                 { key: "ttr", label: "Type-Token Ratio (Vocabulary Diversity)", unit: "", context: "Ratio of unique words to total words; reflects lexical variety in picture description." },
                 { key: "filler_pct", label: "Filler Words Fraction (Uh/Um)", unit: "%", context: "Percentage of total tokens identified as speech disfluency hesitations." },
-                { key: "cn_score", label: "AI Typical Pattern Probability", unit: "%", context: "Research model estimated likelihood of typical speech characteristics.", factor: 100 },
-                { key: "ad_score", label: "AI Cognitive Change Probability", unit: "%", context: "Research model estimated likelihood of speech acoustic alterations.", factor: 100 }
+                { key: "cn_score", label: "AI Pattern Similarity (Typical)", unit: "%", context: "Research model acoustic pattern match with typical study group samples (not a diagnosis).", factor: 100 },
+                { key: "ad_score", label: "AI Pattern Similarity (Cognitive Change)", unit: "%", context: "Research model acoustic pattern match with cognitive-change study samples (not a diagnosis).", factor: 100 }
             ];
 
             tableBody.innerHTML = metricDefinitions.map(def => {
@@ -1448,7 +1454,7 @@ async function runLongitudinalComparison(patientId, sessionIds) {
                 const absDeltaRaw = (rawValB - rawValA) * mult;
                 const absDelta = (absDeltaRaw >= 0 ? "+" : "") + absDeltaRaw.toFixed(mult === 100 ? 2 : (def.unit === "" ? 3 : 1));
 
-                let pctText = "â€”";
+                let pctText = "—";
                 if (rawValA !== 0) {
                     const pctVal = ((rawValB - rawValA) / rawValA) * 100;
                     pctText = (pctVal >= 0 ? "+" : "") + pctVal.toFixed(1) + "%";
@@ -1469,6 +1475,8 @@ async function runLongitudinalComparison(patientId, sessionIds) {
             }).join("");
         }
 
+        lastComparedSessionIds = sessionIds.slice();
+
         // 3. Render Trend Charts
         renderLongitudinalTrendCharts(sessions);
 
@@ -1487,6 +1495,32 @@ async function runLongitudinalComparison(patientId, sessionIds) {
     }
 }
 window.runLongitudinalComparison = runLongitudinalComparison;
+
+document.getElementById("downloadComparisonPdfBtn")?.addEventListener("click", async () => {
+    if (!activeLongitudinalPatientId || !lastComparedSessionIds || lastComparedSessionIds.length < 2) {
+        alert("Please compare at least 2 screening sessions first.");
+        return;
+    }
+    try {
+        const url = `${API_BASE}/patients/${activeLongitudinalPatientId}/compare/report?session_ids=${lastComparedSessionIds.join(",")}`;
+        const resp = await fetch(url, { headers: getAuthHeaders() });
+        if (!resp.ok) {
+            const err = await resp.json().catch(() => ({}));
+            throw new Error(err.detail || `Download failed (HTTP ${resp.status})`);
+        }
+        const blob = await resp.blob();
+        const dlUrl = window.URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = dlUrl;
+        a.download = `VoiceCheck_Comparison_${activeLongitudinalPatientId}.pdf`;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        window.URL.revokeObjectURL(dlUrl);
+    } catch (err) {
+        alert(`Could not download comparison report: ${err.message}`);
+    }
+});
 
 function renderLongitudinalTrendCharts(sessions) {
     if (!sessions || !sessions.length) return;
@@ -2153,9 +2187,11 @@ const closeAuthModalBtn = document.getElementById("closeAuthModalBtn");
 const authTabLoginBtn = document.getElementById("authTabLoginBtn");
 const authTabPatientRegisterBtn = document.getElementById("authTabPatientRegisterBtn");
 const authTabDoctorRegisterBtn = document.getElementById("authTabDoctorRegisterBtn");
+const authTabAdminLoginBtn = document.getElementById("authTabAdminLoginBtn");
 const authTabRegisterBtn = document.getElementById("authTabRegisterBtn");
 
 const loginForm = document.getElementById("loginForm");
+const adminLoginForm = document.getElementById("adminLoginForm");
 const patientRegisterForm = document.getElementById("patientRegisterForm");
 const doctorRegisterForm = document.getElementById("doctorRegisterForm");
 const registerForm = document.getElementById("registerForm");
@@ -2183,6 +2219,7 @@ function updateNavForRole(role) {
     const tabNavCompare = document.getElementById("tabNavCompare");
     const tabNavPatient = document.getElementById("tabNavPatient");
     const tabNavDoctor = document.getElementById("tabNavDoctor");
+    const tabNavAdmin = document.getElementById("tabNavAdmin");
     const tabNavEval = document.getElementById("tabNavEval");
     const tabNavDataset = document.getElementById("tabNavDataset");
     const tabNavSettings = document.getElementById("tabNavSettings");
@@ -2208,6 +2245,7 @@ function updateNavForRole(role) {
             tabNavPatient.innerHTML = '<span class="nav-icon" aria-hidden="true">👤</span> My Profile & Records';
         }
         if (tabNavDoctor) tabNavDoctor.style.display = "none";
+        if (tabNavAdmin) tabNavAdmin.style.display = "none";
         if (tabNavEval) tabNavEval.style.display = "none";
         if (tabNavDataset) tabNavDataset.style.display = "none";
         if (tabNavSystem) tabNavSystem.style.display = "none";
@@ -2231,9 +2269,28 @@ function updateNavForRole(role) {
             tabNavDoctor.style.display = "";
             tabNavDoctor.innerHTML = '<span class="nav-icon" aria-hidden="true">🩺</span> My Patients & Reviews';
         }
+        if (tabNavAdmin) tabNavAdmin.style.display = "none";
         if (tabNavEval) tabNavEval.style.display = "";
         if (tabNavDataset) tabNavDataset.style.display = "none";
         if (tabNavSystem) tabNavSystem.style.display = "none";
+        if (tabNavSettings) tabNavSettings.style.display = "";
+        if (tabNavHelp) tabNavHelp.style.display = "";
+    } else if (role === "admin") {
+        if (navLabelMain) navLabelMain.style.display = "none";
+        if (navLabelClinical) navLabelClinical.style.display = "";
+        if (navLabelTools) navLabelTools.style.display = "";
+
+        if (tabNavHome) tabNavHome.style.display = "none";
+        if (tabNavRecord) tabNavRecord.style.display = "none";
+        if (tabNavBatch) tabNavBatch.style.display = "none";
+        if (tabNavHistory) tabNavHistory.style.display = "none";
+        if (tabNavCompare) tabNavCompare.style.display = "none";
+        if (tabNavPatient) tabNavPatient.style.display = "none";
+        if (tabNavDoctor) tabNavDoctor.style.display = "none";
+        if (tabNavAdmin) tabNavAdmin.style.display = "";
+        if (tabNavEval) tabNavEval.style.display = "none";
+        if (tabNavDataset) tabNavDataset.style.display = "none";
+        if (tabNavSystem) tabNavSystem.style.display = "";
         if (tabNavSettings) tabNavSettings.style.display = "";
         if (tabNavHelp) tabNavHelp.style.display = "";
     } else {
@@ -2255,6 +2312,7 @@ function updateNavForRole(role) {
             tabNavDoctor.style.display = "";
             tabNavDoctor.innerHTML = '<span class="nav-icon" aria-hidden="true">🩺</span> Doctor Dashboard';
         }
+        if (tabNavAdmin) tabNavAdmin.style.display = "none";
         if (tabNavEval) tabNavEval.style.display = "";
         if (tabNavDataset) tabNavDataset.style.display = "";
         if (tabNavSystem) tabNavSystem.style.display = "";
@@ -2301,9 +2359,11 @@ authTabLoginBtn?.addEventListener("click", () => {
     authTabLoginBtn.classList.add("active");
     authTabPatientRegisterBtn?.classList.remove("active");
     authTabDoctorRegisterBtn?.classList.remove("active");
+    authTabAdminLoginBtn?.classList.remove("active");
     loginForm?.classList.remove("hidden");
     patientRegisterForm?.classList.add("hidden");
     doctorRegisterForm?.classList.add("hidden");
+    adminLoginForm?.classList.add("hidden");
     registerForm?.classList.add("hidden");
     clearAuthMessage();
 });
@@ -2312,9 +2372,11 @@ authTabPatientRegisterBtn?.addEventListener("click", () => {
     authTabPatientRegisterBtn.classList.add("active");
     authTabLoginBtn?.classList.remove("active");
     authTabDoctorRegisterBtn?.classList.remove("active");
+    authTabAdminLoginBtn?.classList.remove("active");
     patientRegisterForm?.classList.remove("hidden");
     loginForm?.classList.add("hidden");
     doctorRegisterForm?.classList.add("hidden");
+    adminLoginForm?.classList.add("hidden");
     registerForm?.classList.add("hidden");
     clearAuthMessage();
 });
@@ -2323,11 +2385,53 @@ authTabDoctorRegisterBtn?.addEventListener("click", () => {
     authTabDoctorRegisterBtn.classList.add("active");
     authTabLoginBtn?.classList.remove("active");
     authTabPatientRegisterBtn?.classList.remove("active");
+    authTabAdminLoginBtn?.classList.remove("active");
     doctorRegisterForm?.classList.remove("hidden");
     loginForm?.classList.add("hidden");
     patientRegisterForm?.classList.add("hidden");
+    adminLoginForm?.classList.add("hidden");
     registerForm?.classList.add("hidden");
     clearAuthMessage();
+});
+
+authTabAdminLoginBtn?.addEventListener("click", () => {
+    authTabAdminLoginBtn.classList.add("active");
+    authTabLoginBtn?.classList.remove("active");
+    authTabPatientRegisterBtn?.classList.remove("active");
+    authTabDoctorRegisterBtn?.classList.remove("active");
+    adminLoginForm?.classList.remove("hidden");
+    loginForm?.classList.add("hidden");
+    patientRegisterForm?.classList.add("hidden");
+    doctorRegisterForm?.classList.add("hidden");
+    registerForm?.classList.add("hidden");
+    clearAuthMessage();
+});
+
+adminLoginForm?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    clearAuthMessage();
+    const secretVal = document.getElementById("adminPassphraseInput")?.value;
+    if (!secretVal) return;
+    try {
+        const resp = await fetch(`${API_BASE}/auth/admin-login`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ admin_secret: secretVal })
+        });
+        const data = await parseJsonResponse(resp, "Administrator sign in failed.");
+        authToken = data.access_token;
+        authUser = data.user;
+        localStorage.setItem("voicecheck_token", authToken);
+        localStorage.setItem("voicecheck_user", JSON.stringify(authUser));
+        updateAuthUI();
+        showAuthMessage("Administrator signed in successfully.", false);
+        setTimeout(() => {
+            authModal?.classList.add("hidden");
+            switchTab("admin");
+        }, 700);
+    } catch (err) {
+        showAuthMessage(err.message || "Invalid administrator passphrase.");
+    }
 });
 
 // Sign In submission
@@ -2537,45 +2641,47 @@ async function loadPatientPortal() {
         console.warn("Could not load patient profile:", e);
     }
 
-    // Wire up Start Check button
-    document.getElementById("patientStartCheckBtn")?.addEventListener("click", () => {
-        switchTab("home");
-    });
+    // Wire up quick buttons cleanly (using onclick to avoid duplicate listeners on tab revisit)
+    const startCheckBtn = document.getElementById("patientStartCheckBtn");
+    if (startCheckBtn) startCheckBtn.onclick = () => switchTab("home");
+    const compareResultsBtn = document.getElementById("patientCompareResultsBtn");
+    if (compareResultsBtn) compareResultsBtn.onclick = () => switchTab("compare");
 
-    // Wire up Edit Profile button
+    // Wire up Edit Profile buttons cleanly
     const editPanel = document.getElementById("patientEditProfilePanel");
-    document.getElementById("editPatientProfileBtn")?.addEventListener("click", () => {
-        editPanel?.classList.toggle("hidden");
-    });
-    document.getElementById("cancelPatientProfileBtn")?.addEventListener("click", () => {
-        editPanel?.classList.add("hidden");
-    });
-    document.getElementById("savePatientProfileBtn")?.addEventListener("click", async () => {
-        const phone = document.getElementById("editPatientPhone")?.value || "";
-        const lang = document.getElementById("editPatientLanguage")?.value || "English";
-        const msgSpan = document.getElementById("patientProfileSaveMsg");
-        try {
-            const resp = await fetch(`${API_BASE}/patient/profile`, {
-                method: "PUT",
-                headers: { "Content-Type": "application/json", ...getAuthHeaders() },
-                body: JSON.stringify({ contact_phone: phone, preferred_language: lang })
-            });
-            const data = await parseJsonResponse(resp, "Failed to update profile.");
-            if (msgSpan) {
-                msgSpan.style.color = "#4ade80";
-                msgSpan.textContent = "Profile updated successfully!";
+    const editBtn = document.getElementById("editPatientProfileBtn");
+    if (editBtn) editBtn.onclick = () => editPanel?.classList.toggle("hidden");
+    const cancelEditBtn = document.getElementById("cancelPatientProfileBtn");
+    if (cancelEditBtn) cancelEditBtn.onclick = () => editPanel?.classList.add("hidden");
+    const saveEditBtn = document.getElementById("savePatientProfileBtn");
+    if (saveEditBtn) {
+        saveEditBtn.onclick = async () => {
+            const phone = document.getElementById("editPatientPhone")?.value || "";
+            const lang = document.getElementById("editPatientLanguage")?.value || "English";
+            const msgSpan = document.getElementById("patientProfileSaveMsg");
+            try {
+                const resp = await fetch(`${API_BASE}/patient/profile`, {
+                    method: "PUT",
+                    headers: { "Content-Type": "application/json", ...getAuthHeaders() },
+                    body: JSON.stringify({ contact_phone: phone, preferred_language: lang })
+                });
+                await parseJsonResponse(resp, "Failed to update profile.");
+                if (msgSpan) {
+                    msgSpan.style.color = "#4ade80";
+                    msgSpan.textContent = "Profile updated successfully!";
+                }
+                setTimeout(() => {
+                    editPanel?.classList.add("hidden");
+                    loadPatientPortal();
+                }, 800);
+            } catch (err) {
+                if (msgSpan) {
+                    msgSpan.style.color = "#f87171";
+                    msgSpan.textContent = err.message || "Failed to update.";
+                }
             }
-            setTimeout(() => {
-                editPanel?.classList.add("hidden");
-                loadPatientPortal();
-            }, 800);
-        } catch (err) {
-            if (msgSpan) {
-                msgSpan.style.color = "#f87171";
-                msgSpan.textContent = err.message || "Failed to update.";
-            }
-        }
-    });
+        };
+    }
 
     // 2. Fetch & display personal screening history
     try {
@@ -2605,9 +2711,9 @@ async function loadPatientPortal() {
                         <td><span class="badge ${badgeCls}">${resTxt}</span></td>
                         <td>Voice Clarity: <strong>${clarity}</strong></td>
                         <td>
-                            <a href="${API_BASE}/history/${item.id}/report" target="_blank" class="btn-portal-small view">
+                            <button type="button" class="btn-portal-small view" onclick="downloadReportById(${item.id})">
                                 Download PDF
-                            </a>
+                            </button>
                         </td>
                     </tr>`;
                 }).join("");
@@ -2620,6 +2726,9 @@ async function loadPatientPortal() {
     // 3. Fetch & display medical documents
     await loadPatientDocuments();
 
+    // 3b. Fetch & display pending doctor access requests & notifications
+    await loadPatientAccessRequestsAndNotifications();
+
     // 4. Fetch & display doctor access permissions
     try {
         const grantsResp = await fetch(`${API_BASE}/patient/access-grants`, { headers: getAuthHeaders() });
@@ -2628,23 +2737,27 @@ async function loadPatientPortal() {
             const data = await grantsResp.json();
             const grants = data.grants || [];
             if (!grants.length) {
-                grantsBody.innerHTML = `<tr><td colspan="6" class="text-center" style="padding: 20px; color: #94a3b8;">
+                grantsBody.innerHTML = `<tr><td colspan="7" class="text-center" style="padding: 20px; color: #94a3b8;">
                     No doctor permissions granted yet. Choose a verified doctor below to share your voice screening records.
                 </td></tr>`;
             } else {
                 grantsBody.innerHTML = grants.map(g => {
                     const isGranted = (g.status === "granted");
                     const statusClass = isGranted ? "granted" : "revoked";
-                    const dateStr = g.granted_at ? g.granted_at.replace("T", " ").substring(0, 16) : "—";
+                    const dateStr = g.granted_at ? g.granted_at.replace("T", " ").substring(0, 10) : "—";
+                    const expStr = g.expires_at ? g.expires_at.replace("T", " ").substring(0, 10) : "Until Revoked";
+                    const scopeLabel = g.permission_scope === "screenings_only" ? "Screenings Only" : "Screenings & Medical Records";
+                    const dlLabel = (g.allow_downloads === 0) ? "View-Only" : "Downloads Allowed";
                     const actionBtn = isGranted
                         ? `<button type="button" class="btn-portal-small revoke" onclick="revokeDoctorPermission('${g.doctor_id}')">Revoke Access</button>`
-                        : `<span style="color: #94a3b8; font-size: 0.8rem;">Revoked</span>`;
+                        : `<span style="color: #94a3b8; font-size: 0.8rem;">${g.status === "expired" ? "Expired" : "Revoked"}</span>`;
 
                     return `<tr>
                         <td><strong>Dr. ${g.doctor_name || "Doctor"}</strong></td>
                         <td><code>${g.doctor_id}</code></td>
                         <td>${g.specialization || "Neurology"}</td>
-                        <td>${dateStr}</td>
+                        <td><div style="font-size: 0.8rem;">${scopeLabel}<br><span style="color: #94a3b8;">${dlLabel}</span></div></td>
+                        <td><div style="font-size: 0.8rem;">Granted: ${dateStr}<br><span style="color: #94a3b8;">Expires: ${expStr}</span></div></td>
                         <td><span class="portal-status-pill ${statusClass}">${g.status.toUpperCase()}</span></td>
                         <td>${actionBtn}</td>
                     </tr>`;
@@ -2848,8 +2961,112 @@ async function loadPatientDoctorReviews() {
     }
 }
 
+async function loadPatientAccessRequestsAndNotifications() {
+    const reqBody = document.getElementById("patientAccessRequestsTableBody");
+    const countBadge = document.getElementById("patientPendingReqCountBadge");
+    const alertsList = document.getElementById("patientActivityAlertsList");
+
+    try {
+        const [reqResp, notifResp] = await Promise.all([
+            fetch(`${API_BASE}/patient/access-requests`, { headers: getAuthHeaders() }),
+            fetch(`${API_BASE}/patient/notifications`, { headers: getAuthHeaders() })
+        ]);
+
+        if (reqResp.ok && reqBody) {
+            const reqData = await reqResp.json();
+            const requests = reqData.requests || [];
+            const pendingCount = reqData.pending_count || 0;
+            if (countBadge) {
+                countBadge.textContent = `${pendingCount} Pending`;
+                countBadge.style.color = pendingCount > 0 ? "#fbbf24" : "#38bdf8";
+            }
+
+            if (!requests.length) {
+                reqBody.innerHTML = `<tr><td colspan="6" class="text-center" style="padding: 16px; color: #94a3b8;">
+                    No doctor access requests received yet. You can also grant access directly below.
+                </td></tr>`;
+            } else {
+                reqBody.innerHTML = requests.map(r => {
+                    const scopeTxt = r.permission_scope === "screenings_only" ? "Screenings Only" : "Screenings & Medical Records";
+                    const verifiedTxt = r.is_verified ? "Verified Clinician" : "Unverified";
+                    const stClass = r.status === "approved" ? "granted" : (r.status === "rejected" ? "revoked" : "");
+                    const actionsHtml = r.status === "pending"
+                        ? `<div style="display:flex; gap:6px; flex-wrap:wrap;">
+                               <button type="button" class="btn-portal-small grant" onclick="approvePatientAccessRequest(${r.id}, '${r.permission_scope || "full"}', ${r.requested_duration_days || 30})">Approve</button>
+                               <button type="button" class="btn-portal-small revoke" onclick="rejectPatientAccessRequest(${r.id})">Reject</button>
+                           </div>`
+                        : `<span style="color:#94a3b8; font-size:0.8rem;">Responded</span>`;
+                    return `<tr>
+                        <td><strong>Dr. ${r.doctor_name || r.doctor_id}</strong><br><small style="color:#94a3b8;"><code>${r.doctor_id}</code></small></td>
+                        <td><span style="color:#34d399; font-size:0.8rem;">${verifiedTxt}</span><br><small style="color:#94a3b8;">${r.hospital_clinic || ""} (${r.license_number || ""})</small></td>
+                        <td><div style="font-size:0.82rem;">${r.reason}<br><small style="color:#93c5fd;">Scope: ${scopeTxt}</small></div></td>
+                        <td>${r.requested_duration_days || 30} Days</td>
+                        <td><span class="portal-status-pill ${stClass}">${r.status.toUpperCase()}</span></td>
+                        <td>${actionsHtml}</td>
+                    </tr>`;
+                }).join("");
+            }
+        }
+
+        if (notifResp.ok && alertsList) {
+            const nData = await notifResp.json();
+            const notifs = (nData.notifications || []).slice(0, 6);
+            if (!notifs.length) {
+                alertsList.innerHTML = `<li style="color:#94a3b8;">No recent record access activity recorded yet.</li>`;
+            } else {
+                alertsList.innerHTML = notifs.map(n => {
+                    const ts = n.timestamp ? n.timestamp.replace("T", " ").substring(0, 16) : "";
+                    return `<li><strong>${n.title}</strong> — <span style="color:#94a3b8;">${n.message} (${ts})</span></li>`;
+                }).join("");
+            }
+        }
+    } catch (e) {
+        console.warn("Could not load patient requests/notifications:", e);
+    }
+}
+
+async function approvePatientAccessRequest(requestId, requestedScope, requestedDays) {
+    try {
+        const resp = await fetch(`${API_BASE}/patient/access-requests/${requestId}/approve`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json", ...getAuthHeaders() },
+            body: JSON.stringify({
+                permission_scope: requestedScope || "full",
+                allow_downloads: true,
+                duration_days: requestedDays || 30,
+                response_notes: "Approved by patient"
+            })
+        });
+        await parseJsonResponse(resp, "Could not approve request.");
+        loadPatientPortal();
+    } catch (err) {
+        alert(err.message || "Could not approve access request.");
+    }
+}
+window.approvePatientAccessRequest = approvePatientAccessRequest;
+
+async function rejectPatientAccessRequest(requestId) {
+    if (!confirm("Reject this doctor access request?")) return;
+    try {
+        const resp = await fetch(`${API_BASE}/patient/access-requests/${requestId}/reject`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json", ...getAuthHeaders() },
+            body: JSON.stringify({ response_notes: "Declined by patient" })
+        });
+        await parseJsonResponse(resp, "Could not reject request.");
+        loadPatientPortal();
+    } catch (err) {
+        alert(err.message || "Could not reject access request.");
+    }
+}
+window.rejectPatientAccessRequest = rejectPatientAccessRequest;
+
 document.getElementById("submitGrantAccessBtn")?.addEventListener("click", async () => {
     const doctorId = document.getElementById("selectDoctorToGrant")?.value;
+    const scope = document.getElementById("grantPermissionScope")?.value || "full";
+    const durationVal = document.getElementById("grantDurationDays")?.value;
+    const durationDays = (durationVal && parseInt(durationVal, 10) > 0) ? parseInt(durationVal, 10) : null;
+    const allowDownloads = document.getElementById("grantAllowDownloads")?.checked !== false;
     const notes = document.getElementById("grantConsentNotes")?.value || "";
     const msgSpan = document.getElementById("grantStatusMessage");
 
@@ -2868,7 +3085,13 @@ document.getElementById("submitGrantAccessBtn")?.addEventListener("click", async
                 "Content-Type": "application/json",
                 ...getAuthHeaders()
             },
-            body: JSON.stringify({ doctor_id: doctorId, notes })
+            body: JSON.stringify({
+                doctor_id: doctorId,
+                notes,
+                permission_scope: scope,
+                allow_downloads: allowDownloads,
+                duration_days: durationDays
+            })
         });
         const data = await parseJsonResponse(resp, "Could not grant access.");
         if (msgSpan) {
@@ -2960,44 +3183,147 @@ async function loadDoctorDashboard() {
                 </div>
             `;
 
-            // Toggle unverified warning banner
+            // Toggle unverified warning banner and access request section
             const unverifiedBanner = document.getElementById("doctorUnverifiedBanner");
             if (unverifiedBanner) {
                 unverifiedBanner.classList.toggle("hidden", isVerified);
+            }
+            const reqSection = document.getElementById("doctorRequestAccessSection");
+            if (reqSection) {
+                reqSection.classList.toggle("hidden", !isVerified);
             }
         }
     } catch (e) {
         console.warn("Could not load doctor profile:", e);
     }
 
-    // 2. Fetch authorized patients (if verified)
+    // Bind verified doctor patient lookup & access request handlers cleanly
+    const lookupBtn = document.getElementById("lookupPatientIdBtn");
+    if (lookupBtn) {
+        lookupBtn.onclick = async () => {
+            const pidInput = document.getElementById("lookupPatientIdInput");
+            const resultBox = document.getElementById("lookupPatientResultBox");
+            const pid = pidInput?.value?.trim();
+            if (!pid) {
+                if (resultBox) {
+                    resultBox.style.color = "#f87171";
+                    resultBox.textContent = "Please enter an exact Patient ID (e.g., PAT-...).";
+                }
+                return;
+            }
+            if (resultBox) {
+                resultBox.style.color = "#94a3b8";
+                resultBox.textContent = "Checking Patient ID...";
+            }
+            try {
+                const resp = await fetch(`${API_BASE}/doctor/patients/lookup?patient_id=${encodeURIComponent(pid)}`, {
+                    headers: getAuthHeaders()
+                });
+                const data = await resp.json();
+                if (!resp.ok) {
+                    throw new Error(data.detail || "Patient lookup failed.");
+                }
+                if (data.exists) {
+                    if (resultBox) {
+                        resultBox.style.color = "#34d399";
+                        resultBox.innerHTML = `Verified Patient Found: <strong>${data.masked_name}</strong> (<code>${data.patient_id}</code>) &mdash; Ready to send consent request.`;
+                    }
+                } else if (resultBox) {
+                    resultBox.style.color = "#fbbf24";
+                    resultBox.textContent = `No patient account found matching ID "${pid}".`;
+                }
+            } catch (err) {
+                if (resultBox) {
+                    resultBox.style.color = "#f87171";
+                    resultBox.textContent = err.message || "Could not verify Patient ID.";
+                }
+            }
+        };
+    }
+
+    const submitReqBtn = document.getElementById("submitDoctorAccessRequestBtn");
+    if (submitReqBtn) {
+        submitReqBtn.onclick = async () => {
+            const pid = document.getElementById("lookupPatientIdInput")?.value?.trim();
+            const scope = document.getElementById("requestAccessScope")?.value || "full";
+            const durVal = document.getElementById("requestAccessDuration")?.value;
+            const reason = document.getElementById("requestAccessReason")?.value?.trim();
+            const statusSpan = document.getElementById("submitRequestStatusMsg");
+
+            if (!pid || !reason) {
+                if (statusSpan) {
+                    statusSpan.style.color = "#f87171";
+                    statusSpan.textContent = "Patient ID and clinical reason are required.";
+                }
+                return;
+            }
+            if (statusSpan) {
+                statusSpan.style.color = "#94a3b8";
+                statusSpan.textContent = "Sending consent request...";
+            }
+            try {
+                const resp = await fetch(`${API_BASE}/doctor/access-requests`, {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json", ...getAuthHeaders() },
+                    body: JSON.stringify({
+                        patient_id: pid,
+                        reason: reason,
+                        permission_scope: scope,
+                        requested_duration_days: durVal ? parseInt(durVal, 10) : null
+                    })
+                });
+                const data = await resp.json();
+                if (!resp.ok) {
+                    throw new Error(data.detail || "Request failed.");
+                }
+                if (statusSpan) {
+                    statusSpan.style.color = "#34d399";
+                    statusSpan.textContent = "Consent request sent! Patient must approve before access is granted.";
+                }
+                document.getElementById("requestAccessReason").value = "";
+                await loadDoctorAccessRequests();
+            } catch (err) {
+                if (statusSpan) {
+                    statusSpan.style.color = "#f87171";
+                    statusSpan.textContent = err.message || "Could not submit request.";
+                }
+            }
+        };
+    }
+
+    // 2. Fetch authorized patients & submitted access requests (if verified)
     const patBody = document.getElementById("doctorPatientsTableBody");
     if (!isVerified) {
         if (patBody) {
-            patBody.innerHTML = `<tr><td colspan="6" class="text-center" style="padding: 24px; color: #fcd34d;">
+            patBody.innerHTML = `<tr><td colspan="7" class="text-center" style="padding: 24px; color: #fcd34d;">
                 ⏳ Your doctor account is currently pending administrative verification.<br>
                 Patient records and screening data will be accessible here once an administrator confirms your medical credentials.
             </td></tr>`;
         }
     } else {
+        await loadDoctorAccessRequests();
         try {
             const patResp = await fetch(`${API_BASE}/doctor/patients`, { headers: getAuthHeaders() });
             if (patResp.ok && patBody) {
                 const data = await patResp.json();
                 const patients = data.patients || [];
                 if (!patients.length) {
-                    patBody.innerHTML = `<tr><td colspan="6" class="text-center" style="padding: 24px; color: #94a3b8;">
+                    patBody.innerHTML = `<tr><td colspan="7" class="text-center" style="padding: 24px; color: #94a3b8;">
                         No patients have granted consent to your doctor account yet.<br>
-                        Patients can grant you access from their portal using your Doctor ID: <code>${authUser.doctor_id}</code>.
+                        Use the consent request form above or share your Doctor ID: <code>${authUser.doctor_id}</code>.
                     </td></tr>`;
                 } else {
                     patBody.innerHTML = patients.map(p => {
                         const grantedDate = p.granted_at ? p.granted_at.replace("T", " ").substring(0, 10) : "—";
+                        const scopeTxt = p.permission_scope === "screenings_only" ? "Screenings Only" : "Full Records";
+                        const dlTxt = p.allow_downloads === false ? "View-Only" : "Downloads OK";
+                        const expTxt = p.expires_at ? `Exp: ${p.expires_at.substring(0, 10)}` : "Ongoing";
                         return `<tr>
                             <td><code>${p.patient_id}</code></td>
                             <td><strong>${p.full_name}</strong></td>
                             <td>${p.dob || "—"}</td>
                             <td>${p.total_screenings || 0} Checks</td>
+                            <td><small>${scopeTxt} &bull; ${dlTxt}<br><span style="color:#94a3b8;">${expTxt}</span></small></td>
                             <td>${grantedDate}</td>
                             <td>
                                 <button type="button" class="btn-portal-small view" onclick="inspectDoctorPatient('${p.patient_id}', '${p.full_name.replace(/'/g, "\\'")}')">
@@ -3020,6 +3346,36 @@ async function loadDoctorDashboard() {
     loadDoctorAuditTrail();
 }
 
+async function loadDoctorAccessRequests() {
+    const reqBody = document.getElementById("doctorAccessRequestsTableBody");
+    if (!reqBody) return;
+    try {
+        const resp = await fetch(`${API_BASE}/doctor/access-requests`, { headers: getAuthHeaders() });
+        if (!resp.ok) return;
+        const data = await resp.json();
+        const reqs = data.requests || [];
+        if (!reqs.length) {
+            reqBody.innerHTML = `<tr><td colspan="5" class="text-center" style="padding: 14px; color: #94a3b8;">No patient consent requests sent yet.</td></tr>`;
+            return;
+        }
+        reqBody.innerHTML = reqs.map(r => {
+            const dt = r.created_at ? r.created_at.replace("T", " ").substring(0, 10) : "—";
+            const scopeTxt = r.permission_scope === "screenings_only" ? "Screenings Only" : "Full Records";
+            const statusCls = r.status === "approved" ? "granted" : (r.status === "rejected" ? "revoked" : "");
+            const statusColor = r.status === "pending" ? "style=\"background: rgba(245,158,11,0.2); color: #fbbf24;\"" : "";
+            return `<tr>
+                <td><code>${r.patient_id}</code> <small style="color:#94a3b8;">(${r.patient_label || "Patient"})</small></td>
+                <td>${scopeTxt}${r.requested_duration_days ? ` (${r.requested_duration_days}d)` : ""}</td>
+                <td><small>${r.reason || "—"}</small></td>
+                <td>${dt}</td>
+                <td><span class="portal-status-pill ${statusCls}" ${statusColor}>${(r.status || "pending").toUpperCase()}</span></td>
+            </tr>`;
+        }).join("");
+    } catch (e) {
+        console.warn("Could not load doctor access requests:", e);
+    }
+}
+
 async function inspectDoctorPatient(patientId, patientName) {
     const section = document.getElementById("doctorPatientReviewSection");
     const title = document.getElementById("doctorSelectedPatientTitle");
@@ -3032,10 +3388,14 @@ async function inspectDoctorPatient(patientId, patientName) {
     screeningsTableBody.innerHTML = `<tr><td colspan="6" class="text-center">Loading patient screenings...</td></tr>`;
     if (docsTableBody) docsTableBody.innerHTML = `<tr><td colspan="6" class="text-center">Loading shared medical documents...</td></tr>`;
 
-    // 1. Load patient shared documents
+    // 1. Load patient shared documents & infer download permission
+    let allowDownloads = true;
     try {
         const docResp = await fetch(`${API_BASE}/doctor/patients/${patientId}/documents`, { headers: getAuthHeaders() });
-        if (docResp.ok && docsTableBody) {
+        if (docResp.status === 403 && docsTableBody) {
+            const errData = await docResp.json().catch(() => ({}));
+            docsTableBody.innerHTML = `<tr><td colspan="6" class="text-center" style="padding: 14px; color: #fbbf24;">${errData.detail || "Patient restricted consent to voice screenings only (documents hidden)."}</td></tr>`;
+        } else if (docResp.ok && docsTableBody) {
             const data = await docResp.json();
             const docs = data.documents || [];
             if (!docs.length) {
@@ -3069,9 +3429,16 @@ async function inspectDoctorPatient(patientId, patientName) {
             headers: getAuthHeaders()
         });
         if (!resp.ok) {
-            throw new Error("Could not retrieve patient records. Verification or active consent required.");
+            const errData = await resp.json().catch(() => ({}));
+            throw new Error(errData.detail || "Could not retrieve patient records. Verification or active consent required.");
         }
         const data = await resp.json();
+        if (data.access_permissions && data.access_permissions.allow_downloads === false) {
+            allowDownloads = false;
+            if (docsTableBody && !docsTableBody.innerHTML.includes("restricted")) {
+                docsTableBody.querySelectorAll("button").forEach(b => { b.disabled = true; b.title = "Downloads disabled by patient"; });
+            }
+        }
         const analyses = data.analyses || [];
 
         if (!analyses.length) {
@@ -3084,6 +3451,9 @@ async function inspectDoctorPatient(patientId, patientName) {
             const badgeCls = isTyp ? "badge-cn" : "badge-ad";
             const resTxt = isTyp ? "Typical Voice Pattern" : "Cognitive Changes Pattern";
             const dateStr = item.created_at ? item.created_at.replace("T", " ").substring(0, 16) : "—";
+            const dlBtn = allowDownloads
+                ? `<button type="button" class="btn-portal-small view" onclick="downloadAuthorizedReport('${patientId}', ${item.id})">Download Report PDF</button>`
+                : `<span class="portal-status-pill" style="background: rgba(148,163,184,0.18); color: #cbd5e1;">View-Only</span>`;
 
             return `<tr>
                 <td>${dateStr}</td>
@@ -3092,9 +3462,7 @@ async function inspectDoctorPatient(patientId, patientName) {
                 <td><span class="badge ${badgeCls}">${resTxt}</span></td>
                 <td>${item.quality_status || "Good"}</td>
                 <td>
-                    <button type="button" class="btn-portal-small view" onclick="downloadAuthorizedReport('${patientId}', ${item.id})">
-                        Download Report PDF
-                    </button>
+                    ${dlBtn}
                     <button type="button" class="btn-portal-small grant" style="margin-left: 6px;" onclick="openDoctorReviewEditor(${item.id}, '${patientId}', '${resTxt}', '${item.passage_task || "General Speech"}')">
                         Provide Feedback &rarr;
                     </button>
@@ -3249,6 +3617,185 @@ async function downloadAuthorizedReport(patientId, analysisId) {
     }
 }
 window.downloadAuthorizedReport = downloadAuthorizedReport;
+
+// -------------------------------------------------------------
+// D. Admin Console Implementation
+// -------------------------------------------------------------
+async function loadAdminDashboard() {
+    const docBody = document.getElementById("adminDoctorsTableBody");
+    const usersBody = document.getElementById("adminUsersTableBody");
+    const eventsBody = document.getElementById("adminSecurityEventsTableBody");
+
+    if (!authToken || !authUser || authUser.role !== "admin") {
+        if (docBody) {
+            docBody.innerHTML = `<tr><td colspan="6" class="text-center" style="padding: 20px; color: #fca5a5;">
+                🔒 Administrator Sign-In Required: Please log in via the <strong>Admin</strong> tab in the Sign In modal to manage clinician credentials and audit summaries.
+            </td></tr>`;
+        }
+        if (usersBody) usersBody.innerHTML = "";
+        if (eventsBody) eventsBody.innerHTML = "";
+        return;
+    }
+
+    // 1. Load summary metrics & zero-PHI security audit events
+    try {
+        const sumResp = await fetch(`${API_BASE}/admin/security-summary`, { headers: getAuthHeaders() });
+        if (sumResp.ok) {
+            const sumData = await sumResp.json();
+            const counts = sumData.counts || {};
+            const ledger = sumData.ledger_integrity || {};
+            const patEl = document.getElementById("adminCountPatients");
+            const verEl = document.getElementById("adminCountVerifiedDoctors");
+            const penEl = document.getElementById("adminCountPendingDoctors");
+            const chainEl = document.getElementById("adminChainIntegrityStatus");
+
+            if (patEl) patEl.textContent = counts.patients ?? 0;
+            if (verEl) verEl.textContent = counts.verified_doctors ?? 0;
+            if (penEl) penEl.textContent = counts.pending_doctors ?? 0;
+            if (chainEl) {
+                chainEl.textContent = ledger.is_valid
+                    ? `Verified (${ledger.total_blocks || 0} blocks)`
+                    : `Tamper Alert at #${ledger.broken_at_block}`;
+                chainEl.style.color = ledger.is_valid ? "#34d399" : "#f87171";
+            }
+
+            if (eventsBody) {
+                const events = sumData.recent_security_events || [];
+                if (!events.length) {
+                    eventsBody.innerHTML = `<tr><td colspan="6" class="text-center" style="padding: 16px; color: #94a3b8;">No security audit events recorded yet.</td></tr>`;
+                } else {
+                    eventsBody.innerHTML = events.map(ev => `<tr>
+                        <td>#${ev.block_index}</td>
+                        <td>${ev.timestamp ? ev.timestamp.replace("T", " ").substring(0, 19) : "—"}</td>
+                        <td><strong>${ev.event_type}</strong></td>
+                        <td><code>${ev.actor_id || "—"}</code></td>
+                        <td><code>${ev.entity_id || "—"}</code></td>
+                        <td><code style="font-size: 0.78rem;">${ev.fabric_tx_id || "—"}</code></td>
+                    </tr>`).join("");
+                }
+            }
+        }
+    } catch (e) {
+        console.warn("Could not load admin security summary:", e);
+    }
+
+    // 2. Load doctor registrations & verification queue
+    try {
+        const docResp = await fetch(`${API_BASE}/admin/doctors`, { headers: getAuthHeaders() });
+        if (docResp.ok && docBody) {
+            const data = await docResp.json();
+            const doctors = data.doctors || [];
+            if (!doctors.length) {
+                docBody.innerHTML = `<tr><td colspan="6" class="text-center" style="padding: 18px; color: #94a3b8;">No registered doctors found.</td></tr>`;
+            } else {
+                docBody.innerHTML = doctors.map(d => {
+                    const statusRaw = d.verification_status || (d.is_verified ? "verified" : "pending");
+                    const pillCls = statusRaw === "verified" && d.is_active ? "granted" : (statusRaw === "rejected" || !d.is_active ? "revoked" : "");
+                    const pillStyle = statusRaw === "pending" && d.is_active ? 'style="background: rgba(245,158,11,0.2); color: #fbbf24;"' : "";
+                    const statusLabel = !d.is_active ? "SUSPENDED" : statusRaw.toUpperCase();
+
+                    const actions = [];
+                    if (!d.is_verified && d.is_active) {
+                        actions.push(`<button type="button" class="btn-portal-small grant" onclick="adminDoctorAction('${d.doctor_id}', 'verify')">Verify</button>`);
+                        actions.push(`<button type="button" class="btn-portal-small revoke" style="margin-left: 6px;" onclick="adminDoctorAction('${d.doctor_id}', 'reject')">Reject</button>`);
+                    } else if (d.is_active) {
+                        actions.push(`<button type="button" class="btn-portal-small revoke" onclick="adminDoctorAction('${d.doctor_id}', 'suspend')">Suspend</button>`);
+                    } else {
+                        actions.push(`<button type="button" class="btn-portal-small grant" onclick="adminDoctorAction('${d.doctor_id}', 'activate')">Activate</button>`);
+                    }
+
+                    return `<tr>
+                        <td><code>${d.doctor_id}</code></td>
+                        <td><strong>Dr. ${d.full_name}</strong><br><small style="color:#94a3b8;">${d.hospital_clinic || "Clinic"}</small></td>
+                        <td><code>${d.license_number || "—"}</code></td>
+                        <td>${d.specialization || "General"}</td>
+                        <td><span class="portal-status-pill ${pillCls}" ${pillStyle}>${statusLabel}</span></td>
+                        <td>${actions.join("")}</td>
+                    </tr>`;
+                }).join("");
+            }
+        }
+    } catch (e) {
+        console.warn("Could not load admin doctors:", e);
+    }
+
+    // 3. Load non-PHI user accounts directory
+    try {
+        const usersResp = await fetch(`${API_BASE}/admin/users`, { headers: getAuthHeaders() });
+        if (usersResp.ok && usersBody) {
+            const data = await usersResp.json();
+            const users = data.users || [];
+            if (!users.length) {
+                usersBody.innerHTML = `<tr><td colspan="6" class="text-center" style="padding: 18px; color: #94a3b8;">No registered user accounts.</td></tr>`;
+            } else {
+                usersBody.innerHTML = users.map(u => {
+                    const linkedId = u.patient_id || u.doctor_id || "—";
+                    const activeBadge = u.is_active
+                        ? `<span class="portal-status-pill granted">ACTIVE</span>`
+                        : `<span class="portal-status-pill revoked">SUSPENDED</span>`;
+                    const toggleBtn = u.role === "admin"
+                        ? `<small style="color:#94a3b8;">Protected</small>`
+                        : `<button type="button" class="btn-portal-small ${u.is_active ? "revoke" : "grant"}" onclick="adminToggleUserStatus(${u.id}, ${!u.is_active})">${u.is_active ? "Suspend" : "Activate"}</button>`;
+                    return `<tr>
+                        <td>#${u.id}</td>
+                        <td><strong>${u.username}</strong><br><small style="color:#94a3b8;">${u.email || "—"}</small></td>
+                        <td><span style="text-transform: uppercase; font-size: 0.78rem; color: #93c5fd;">${u.role}</span></td>
+                        <td><code>${linkedId}</code></td>
+                        <td>${activeBadge}</td>
+                        <td>${toggleBtn}</td>
+                    </tr>`;
+                }).join("");
+            }
+        }
+    } catch (e) {
+        console.warn("Could not load admin users:", e);
+    }
+}
+window.loadAdminDashboard = loadAdminDashboard;
+
+async function adminDoctorAction(doctorId, action) {
+    const endpoint = action === "verify"
+        ? `${API_BASE}/admin/doctors/${doctorId}/verify`
+        : `${API_BASE}/admin/doctors/${doctorId}/${action}`;
+    try {
+        const opts = {
+            method: "POST",
+            headers: { "Content-Type": "application/json", ...getAuthHeaders() }
+        };
+        if (action !== "verify") {
+            opts.body = JSON.stringify({ notes: `Updated via Admin Console (${action})` });
+        }
+        const resp = await fetch(endpoint, opts);
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok) {
+            alert(data.detail || `Could not ${action} doctor.`);
+            return;
+        }
+        await loadAdminDashboard();
+    } catch {
+        alert(`Failed to ${action} doctor account.`);
+    }
+}
+window.adminDoctorAction = adminDoctorAction;
+
+async function adminToggleUserStatus(userId, activate) {
+    try {
+        const resp = await fetch(`${API_BASE}/admin/users/${userId}/status`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json", ...getAuthHeaders() },
+            body: JSON.stringify({ is_active: activate })
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok) {
+            alert(data.detail || "Could not update user status.");
+            return;
+        }
+        await loadAdminDashboard();
+    } catch {
+        alert("Failed to update user account status.");
+    }
+}
+window.adminToggleUserStatus = adminToggleUserStatus;
 
 // Initialize Auth state on page load
 updateAuthUI();
