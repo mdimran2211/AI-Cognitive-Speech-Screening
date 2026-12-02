@@ -96,7 +96,12 @@ VoiceCheck is an academic and research prototype intended for preliminary screen
 B.Tech – Computer Science Engineering  
 Specialization: Data Science
 
-GitHub: [@mdimran2211](https://github.com/mdimran2211)
+Khushi Kumari
+Md Imran Ansari
+Harshvardhan Sikroriya
+Rohit Singh
+
+
 
 ---
 
