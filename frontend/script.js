@@ -34,8 +34,12 @@ let authUser = JSON.parse(localStorage.getItem("voicecheck_user") || "null");
 
 function getAuthHeaders() {
     const headers = {};
-    if (authToken) {
-        headers["Authorization"] = `Bearer ${authToken}`;
+    const token = (authToken && authToken !== "null" && authToken !== "undefined")
+        ? authToken
+        : localStorage.getItem("voicecheck_token");
+    if (token && token !== "null" && token !== "undefined") {
+        authToken = token;
+        headers["Authorization"] = `Bearer ${token}`;
     }
     return headers;
 }
@@ -1158,7 +1162,8 @@ historySortSelect?.addEventListener("change", loadHistory);
 refreshHistoryBtn?.addEventListener("click", loadHistory);
 
 async function downloadProtectedPdf(url, fallbackFilename) {
-    if (!authToken || !authUser) {
+    const authHeaders = getAuthHeaders();
+    if (!authHeaders["Authorization"]) {
         if (typeof handleSessionExpired === "function") {
             handleSessionExpired("Please sign in to download this PDF report.");
         } else {
@@ -1170,7 +1175,7 @@ async function downloadProtectedPdf(url, fallbackFilename) {
     try {
         const resp = await fetch(url, {
             method: "GET",
-            headers: getAuthHeaders()
+            headers: authHeaders
         });
 
         if (resp.status === 401) {
@@ -1233,41 +1238,64 @@ clearAllHistoryBtn?.addEventListener("click", async () => {
 // 10. COMPARE TWO RESULTS
 // -------------------------------------------------------------
 async function populateCompareSelectors() {
+    if (!compareSelectA || !compareSelectB) return;
+    const authHeaders = getAuthHeaders();
+    if (!authHeaders["Authorization"]) {
+        compareSelectA.innerHTML = `<option value="">Sign in required</option>`;
+        compareSelectB.innerHTML = `<option value="">Sign in required</option>`;
+        return;
+    }
     try {
-        const resp = await fetch(`${API_BASE}/history`);
+        const resp = await fetch(`${API_BASE}/history`, { headers: authHeaders });
         const data = await parseJsonResponse(resp, "Could not load history for comparison.");
         const items = data.analyses || [];
 
+        if (!items.length) {
+            compareSelectA.innerHTML = `<option value="">No screening recordings yet</option>`;
+            compareSelectB.innerHTML = `<option value="">No screening recordings yet</option>`;
+            return;
+        }
+
         const optionsHtml = items.map(item => {
-            const dateStr = item.created_at.substring(0, 10);
-            return `<option value="${item.id}">#${item.id} - ${item.filename} (${dateStr}, ${item.prediction})</option>`;
+            const dateStr = item.created_at ? item.created_at.substring(0, 10) : "Unknown date";
+            const resTxt = item.prediction === "CN" ? "Typical Pattern" : "Cognitive Changes";
+            const task = item.passage_task || item.filename || "Speech Check";
+            return `<option value="${item.id}">#${item.id} · ${dateStr} · ${resTxt} (${task})</option>`;
         }).join("");
 
         compareSelectA.innerHTML = optionsHtml;
-        compareSelectB.innerHTML = optionsHtml;
-
-        if (items.length >= 2) {
+        if (items.length < 2) {
+            compareSelectB.innerHTML = `<option value="">Need at least 2 screenings to compare</option>`;
+        } else {
+            compareSelectB.innerHTML = optionsHtml;
             compareSelectB.selectedIndex = 1;
         }
-    } catch {}
+    } catch {
+        compareSelectA.innerHTML = `<option value="">Could not load screenings</option>`;
+        compareSelectB.innerHTML = `<option value="">Could not load screenings</option>`;
+    }
 }
 
 runCompareBtn?.addEventListener("click", async () => {
     const idA = compareSelectA.value;
     const idB = compareSelectB.value;
-    if (!idA || !idB) return;
+    if (!idA || !idB) {
+        alert("Please complete at least 2 voice screenings and select two recordings to compare.");
+        return;
+    }
 
+    const authHeaders = getAuthHeaders();
     try {
         const [respA, respB] = await Promise.all([
-            fetch(`${API_BASE}/history/${idA}`).then(r => parseJsonResponse(r, "Failed to load Recording A")),
-            fetch(`${API_BASE}/history/${idB}`).then(r => parseJsonResponse(r, "Failed to load Recording B"))
+            fetch(`${API_BASE}/history/${idA}`, { headers: authHeaders }).then(r => parseJsonResponse(r, "Failed to load Recording A")),
+            fetch(`${API_BASE}/history/${idB}`, { headers: authHeaders }).then(r => parseJsonResponse(r, "Failed to load Recording B"))
         ]);
 
         compareBodyA.innerHTML = renderCompareCard(respA);
         compareBodyB.innerHTML = renderCompareCard(respB);
         compareResultsGrid.classList.remove("hidden");
-    } catch {
-        alert("Could not load comparative data.");
+    } catch (err) {
+        alert(err.message || "Could not load comparative data.");
     }
 });
 
@@ -1316,11 +1344,20 @@ async function initLongitudinalCompare(preselectedPatientId = null) {
     }
 
     if (authUser.role === "patient") {
-        activeLongitudinalPatientId = authUser.patient_id;
-        title.textContent = `My Longitudinal Screenings (${authUser.patient_id})`;
+        const patientId = authUser.patient_id || authUser.profile?.patient_id;
+        if (!patientId) {
+            title.textContent = "My Longitudinal Screenings";
+            subtitle.textContent = "Unable to determine your Patient ID. Please sign out and sign in again.";
+            selectGroup.style.display = "none";
+            if (sessionPicker) sessionPicker.classList.add("hidden");
+            return;
+        }
+        const displayName = authUser.profile?.full_name || authUser.username || patientId;
+        activeLongitudinalPatientId = patientId;
+        title.textContent = `My Longitudinal Screenings (${displayName})`;
         subtitle.textContent = "Review your sequential voice checks, acoustic deltas, and trajectory charts over time.";
         selectGroup.style.display = "none";
-        await loadPatientLongitudinalSessions(authUser.patient_id);
+        await loadPatientLongitudinalSessions(patientId);
     } else if (authUser.role === "doctor") {
         selectGroup.style.display = "flex";
         title.textContent = "Clinician Longitudinal Patient Comparison";
@@ -1384,11 +1421,11 @@ async function loadPatientLongitudinalSessions(patientId) {
         currentLongitudinalSessions = sessions;
 
         if (!sessions.length) {
-            listEl.innerHTML = `<div style="grid-column: 1/-1; padding: 12px; color: #94a3b8;">No screening sessions recorded for patient <code>${patientId}</code> yet.</div>`;
+            listEl.innerHTML = `<div style="grid-column: 1/-1; padding: 12px; color: #94a3b8;">You do not have any voice screening records yet. Complete at least 2 voice checks to compare results over time.</div>`;
             return;
         }
 
-        listEl.innerHTML = sessions.map((s, idx) => {
+        const cardsHtml = sessions.map((s, idx) => {
             const isTyp = (s.prediction === "CN");
             const dateStr = s.created_at ? s.created_at.replace("T", " ").substring(0, 16) : `Session #${s.id}`;
             const badgeCls = isTyp ? "badge-cn" : "badge-ad";
@@ -1409,6 +1446,12 @@ async function loadPatientLongitudinalSessions(patientId) {
                 </label>
             `;
         }).join("");
+
+        const fewerThanTwoNote = sessions.length < 2
+            ? `<div style="grid-column: 1/-1; padding: 10px 12px; border-radius: 6px; background: rgba(245,158,11,0.12); border: 1px solid rgba(245,158,11,0.3); color: #fde68a; font-size: 0.85rem;">You currently have 1 screening record. Complete at least 1 more voice screening to compare two sessions.</div>`
+            : "";
+
+        listEl.innerHTML = fewerThanTwoNote + cardsHtml;
     } catch (err) {
         listEl.innerHTML = `<div style="grid-column: 1/-1; padding: 12px; color: #f87171;">Error loading sessions: ${err.message}</div>`;
     }

@@ -377,6 +377,7 @@ def register_patient(req: PatientRegisterRequest):
             "username": username,
             "email": email_clean,
             "role": "patient",
+            "patient_id": pat_id,
             "profile": profile_info
         }
     }
@@ -450,6 +451,7 @@ def register_doctor(req: DoctorRegisterRequest):
             "username": username,
             "email": email_clean,
             "role": "doctor",
+            "doctor_id": doc_id,
             "profile": profile_info
         }
     }
@@ -543,16 +545,22 @@ def login(req: LoginRequest):
             profile_info = prof
 
     token = create_access_token(token_payload)
+    user_out = {
+        "id": user["id"],
+        "username": user["username"],
+        "email": user["email"],
+        "role": user["role"],
+        "profile": profile_info
+    }
+    if "patient_id" in token_payload:
+        user_out["patient_id"] = token_payload["patient_id"]
+    if "doctor_id" in token_payload:
+        user_out["doctor_id"] = token_payload["doctor_id"]
+
     return {
         "access_token": token,
         "token_type": "bearer",
-        "user": {
-            "id": user["id"],
-            "username": user["username"],
-            "email": user["email"],
-            "role": user["role"],
-            "profile": profile_info
-        }
+        "user": user_out
     }
 
 
