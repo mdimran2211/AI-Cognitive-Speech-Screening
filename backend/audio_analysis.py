@@ -13,6 +13,7 @@ Feature extraction uses librosa for spectral/energy features and
 praat-parselmouth for clinical voice perturbation metrics.
 """
 
+import gc
 from pathlib import Path
 
 import librosa
@@ -39,6 +40,45 @@ OUTPUT_FILE = OUTPUT_DIR / "audio_features.csv"
 # ──────────────────────────────────────────────────────────────────────────────
 # Core extraction
 # ──────────────────────────────────────────────────────────────────────────────
+
+def chunked_yin(
+    y: np.ndarray,
+    fmin: float = 65,
+    fmax: float = 400,
+    sr: int = 16000,
+    frame_length: int = 2048,
+    hop_length: int = 512,
+    frames_per_chunk: int = 256,
+) -> np.ndarray:
+    """Compute librosa.yin in hop-aligned overlapping chunks to avoid large 2D frame buffers."""
+    n_samples = len(y)
+    if n_samples == 0:
+        return np.array([], dtype=np.float64)
+    half = frame_length // 2
+    n_frames = 1 + n_samples // hop_length
+    out = np.empty(n_frames, dtype=np.float64)
+
+    for start_f in range(0, n_frames, frames_per_chunk):
+        end_f = min(n_frames, start_f + frames_per_chunk)
+        win_start = start_f * hop_length - half
+        win_end = (end_f - 1) * hop_length + half
+        left_pad = max(0, -win_start)
+        right_pad = max(0, win_end - n_samples)
+        seg = y[max(0, win_start) : min(n_samples, win_end)]
+        if left_pad or right_pad:
+            seg = np.pad(seg, (left_pad, right_pad), mode="constant")
+        chunk_pitch = librosa.yin(
+            seg,
+            fmin=fmin,
+            fmax=fmax,
+            sr=sr,
+            frame_length=frame_length,
+            hop_length=hop_length,
+            center=False,
+        )
+        out[start_f:end_f] = chunk_pitch[: end_f - start_f]
+    return out
+
 
 def extract_features(audio_input, sample_rate=None):
     """
@@ -77,23 +117,27 @@ def extract_features(audio_input, sample_rate=None):
     # ── Basic time-domain features ────────────────────────────────────────────
     duration = librosa.get_duration(y=audio, sr=sr)
 
-    rms = librosa.feature.rms(y=audio)[0]
-    zero_crossing = librosa.feature.zero_crossing_rate(audio)[0]
+    frame_length = 2048
+    hop_length = 512
+
+    rms = librosa.feature.rms(
+        y=audio, frame_length=frame_length, hop_length=hop_length
+    )[0]
+    zero_crossing = librosa.feature.zero_crossing_rate(
+        audio, frame_length=frame_length, hop_length=hop_length
+    )[0]
 
     # ── MFCC ─────────────────────────────────────────────────────────────────
     mfcc = librosa.feature.mfcc(y=audio, sr=sr, n_mfcc=13)
 
-    # ── Pitch (librosa YIN — used for original features) ─────────────────────
-    pitch = librosa.yin(audio, fmin=65, fmax=400, sr=sr)
+    # ── Pitch (chunked YIN — mathematically equivalent to full-array YIN) ───
+    pitch = chunked_yin(
+        audio, fmin=65, fmax=400, sr=sr,
+        frame_length=frame_length, hop_length=hop_length
+    )
 
-    # ── Quiet / silence ratio (energy-based) ─────────────────────────────────
-    frame_length = 2048
-    hop_length = 512
-
-    frame_rms = librosa.feature.rms(
-        y=audio, frame_length=frame_length, hop_length=hop_length
-    )[0]
-
+    # ── Quiet / silence ratio (energy-based, reuses rms) ─────────────────────
+    frame_rms = rms
     threshold = max(float(np.mean(frame_rms)) * 0.15, 1e-5)
     quiet_frames = frame_rms < threshold
     frame_duration = hop_length / sr
@@ -116,10 +160,15 @@ def extract_features(audio_input, sample_rate=None):
         features[f"mfcc_{i}_mean"] = float(np.mean(coefficient))
         features[f"mfcc_{i}_std"] = float(np.std(coefficient))
 
+    del mfcc, zero_crossing
+
     # ── Extended clinical biomarkers ─────────────────────────────────────────
     extended = _extract_extended_features(audio, sr, pitch, frame_rms,
                                           quiet_frames, frame_duration)
     features.update(extended)
+
+    del rms, pitch, quiet_frames
+    gc.collect()
 
     return features
 
@@ -143,13 +192,18 @@ def _extract_extended_features(
     parselmouth_ok = False
 
     # ── 1. Parselmouth clinical voice quality ─────────────────────────────────
+    snd = None
+    pitch_obj = None
+    point_process = None
+    harmonicity = None
     try:
         import parselmouth
         from parselmouth.praat import call
 
-        # Parselmouth requires float64 in [-1, 1]
+        # Parselmouth requires float64 in [-1, 1]; release audio64 immediately once Sound copies it
         audio64 = audio.astype(np.float64)
         snd = parselmouth.Sound(audio64, sampling_frequency=sr)
+        del audio64
 
         # Pitch (Praat autocorrelation — more robust for clinical use)
         pitch_obj = snd.to_pitch(
@@ -172,6 +226,8 @@ def _extract_extended_features(
         extended["voiced_unvoiced_ratio"] = (
             float(np.sum(voiced_mask) / total_frames) if total_frames > 0 else 0.0
         )
+        del pitch_obj, pitch_values, voiced_mask, voiced_pitches
+        pitch_obj = None
 
         # PointProcess for jitter + shimmer
         point_process = call(snd, "To PointProcess (periodic, cc)", 65, 400)
@@ -198,6 +254,9 @@ def _extract_extended_features(
         except Exception:
             extended["shimmer_local"] = 0.0
 
+        del point_process
+        point_process = None
+
         # Harmonics-to-Noise Ratio (HNR)
         try:
             harmonicity = call(snd, "To Harmonicity (cc)", 0.01, 65, 0.1, 1.0)
@@ -216,6 +275,9 @@ def _extract_extended_features(
         logger.warning("Parselmouth extraction failed: %s", exc)
         extended.update({"f0_min": 0.0, "f0_max": 0.0, "voiced_unvoiced_ratio": 0.0,
                          "jitter_local": 0.0, "shimmer_local": 0.0, "hnr_mean": 0.0})
+    finally:
+        del harmonicity, point_process, pitch_obj, snd
+        gc.collect()
 
     # ── 2. Pause / speech continuity metrics ─────────────────────────────────
     try:

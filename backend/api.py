@@ -1,3 +1,4 @@
+import gc
 import hashlib
 import io
 import json
@@ -5,6 +6,7 @@ import logging
 import os
 import secrets
 import tempfile
+import threading
 from datetime import datetime
 from pathlib import Path
 from typing import Dict, Any, List, Optional
@@ -24,7 +26,7 @@ from pydantic import BaseModel, Field
 from backend.audio_analysis import extract_features
 from backend.audio_utils import (
     load_audio_file, check_audio_quality, get_speech_visuals,
-    preprocess_audio, SUPPORTED_EXTENSIONS
+    preprocess_audio, get_preprocess_settings, SUPPORTED_EXTENSIONS
 )
 from backend.linguistic_features import (
     transcribe_audio, extract_linguistic_features
@@ -49,6 +51,75 @@ METADATA_PATH = BASE_DIR / "outputs" / "model_metadata.json"
 FEATURE_IMPORTANCE_JSON = BASE_DIR / "outputs" / "feature_importance.json"
 
 MAX_FILE_SIZE = 25 * 1024 * 1024  # 25 MB
+
+_MODEL_ARTIFACT_CACHE: Dict[str, Any] = {}
+_MODEL_CACHE_LOCK = threading.Lock()
+_MAX_CONCURRENT_ANALYSES = max(1, int(os.environ.get("MAX_CONCURRENT_ANALYSES", "1")))
+_ANALYSIS_SEMAPHORE = threading.BoundedSemaphore(_MAX_CONCURRENT_ANALYSES)
+
+
+def _get_model_artifact(model_path: Path) -> Dict[str, Any]:
+    """Load and cache the trained joblib model artifact once per worker process."""
+    key = str(model_path)
+    cached = _MODEL_ARTIFACT_CACHE.get(key)
+    if cached is not None:
+        return cached
+    with _MODEL_CACHE_LOCK:
+        cached = _MODEL_ARTIFACT_CACHE.get(key)
+        if cached is None:
+            cached = joblib.load(model_path)
+            _MODEL_ARTIFACT_CACHE[key] = cached
+        return cached
+
+
+def _get_process_rss_mb() -> Optional[float]:
+    """Lightweight process RSS lookup (Linux /proc/self/statm or Windows psapi)."""
+    try:
+        if os.path.exists("/proc/self/statm"):
+            with open("/proc/self/statm", "r", encoding="utf-8") as f:
+                parts = f.read().split()
+                if len(parts) >= 2:
+                    pages = int(parts[1])
+                    return (pages * os.sysconf("SC_PAGE_SIZE")) / (1024 * 1024)
+        if os.name == "nt":
+            import ctypes
+            import ctypes.wintypes
+
+            class _PMC(ctypes.Structure):
+                _fields_ = [
+                    ("cb", ctypes.wintypes.DWORD),
+                    ("PageFaultCount", ctypes.wintypes.DWORD),
+                    ("PeakWorkingSetSize", ctypes.c_size_t),
+                    ("WorkingSetSize", ctypes.c_size_t),
+                    ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
+                    ("QuotaPagedPoolUsage", ctypes.c_size_t),
+                    ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
+                    ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+                    ("PagefileUsage", ctypes.c_size_t),
+                    ("PeakPagefileUsage", ctypes.c_size_t),
+                ]
+
+            pmc = _PMC()
+            pmc.cb = ctypes.sizeof(pmc)
+            ctypes.windll.kernel32.GetCurrentProcess.restype = ctypes.wintypes.HANDLE
+            ctypes.windll.psapi.GetProcessMemoryInfo.argtypes = [
+                ctypes.wintypes.HANDLE,
+                ctypes.POINTER(_PMC),
+                ctypes.wintypes.DWORD,
+            ]
+            h = ctypes.windll.kernel32.GetCurrentProcess()
+            if ctypes.windll.psapi.GetProcessMemoryInfo(h, ctypes.byref(pmc), pmc.cb):
+                return pmc.WorkingSetSize / (1024 * 1024)
+    except Exception:
+        pass
+    return None
+
+
+def _log_mem_stage(stage: str, baseline_mb: Optional[float]) -> None:
+    rss = _get_process_rss_mb()
+    if rss is not None:
+        delta = (rss - baseline_mb) if baseline_mb is not None else 0.0
+        logger.info("[mem] %-18s rss=%.1f MB (delta=%+.1f MB)", stage, rss, delta)
 
 
 def read_upload_contents(file: UploadFile, max_size: int = MAX_FILE_SIZE) -> bytes:
@@ -1551,163 +1622,178 @@ def analyze_audio(
             detail="This recording exceeds 25 MB. Please choose a smaller recording.",
         )
 
+    start_rss = _get_process_rss_mb()
+    audio = None
+    _log_mem_stage("request_start", start_rss)
+
     try:
-        # Universal audio decoding via soundfile + PyAV
-        audio, sample_rate, duration = load_audio_file(contents, filename, target_sr=16000)
+        with _ANALYSIS_SEMAPHORE:
+            # Universal audio decoding via soundfile + PyAV
+            audio, sample_rate, duration = load_audio_file(contents, filename, target_sr=16000)
+            _log_mem_stage("audio_decoded", start_rss)
 
-        # Audio quality assessment
-        quality = check_audio_quality(audio, sample_rate)
+            # Audio quality assessment
+            quality = check_audio_quality(audio, sample_rate)
 
-        if duration < 3.0:
-            raise HTTPException(
-                status_code=400,
-                detail="This recording is too short. Please choose a recording at least 3 seconds long.",
+            if duration < 3.0:
+                raise HTTPException(
+                    status_code=400,
+                    detail="This recording is too short. Please choose a recording at least 3 seconds long.",
+                )
+
+            # Extract acoustic features for model (order matches training schema)
+            features = extract_features(audio, sample_rate=sample_rate)
+            _log_mem_stage("features_extracted", start_rss)
+
+            active_model_path = NEW_MODEL_PATH if NEW_MODEL_PATH.exists() else OLD_MODEL_PATH
+            artifact = _get_model_artifact(active_model_path)
+            feature_names = artifact["features"]
+
+            missing = [name for name in feature_names if name not in features]
+            if missing:
+                raise ValueError(f"Missing required model features: {missing}")
+
+            input_data = pd.DataFrame(
+                [[features[name] for name in feature_names]],
+                columns=feature_names,
             )
 
-        # Extract acoustic features for model (order matches training schema)
-        features = extract_features(audio, sample_rate=sample_rate)
+            prediction_id = int(artifact["model"].predict(input_data.values)[0])
+            probabilities = artifact["model"].predict_proba(input_data.values)[0]
+            label_mapping = artifact["label_mapping"]
 
-        active_model_path = NEW_MODEL_PATH if NEW_MODEL_PATH.exists() else OLD_MODEL_PATH
-        artifact = joblib.load(active_model_path)
-        feature_names = artifact["features"]
+            cn_score = round(float(probabilities[0]), 4)
+            ad_score = round(float(probabilities[1]), 4)
+            pred_label = label_mapping[prediction_id]
 
-        missing = [name for name in feature_names if name not in features]
-        if missing:
-            raise ValueError(f"Missing required model features: {missing}")
+            # Generate real speech visual data (waveform, pitch contour, spectrogram, pauses)
+            visuals = get_speech_visuals(audio, sample_rate)
+            _log_mem_stage("visuals_done", start_rss)
 
-        input_data = pd.DataFrame(
-            [[features[name] for name in feature_names]],
-            columns=feature_names,
-        )
+            # Preprocessing metadata (no unused full-array copy allocated)
+            prep_settings = get_preprocess_settings(audio, sample_rate)
 
-        prediction_id = int(artifact["model"].predict(input_data.values)[0])
-        probabilities = artifact["model"].predict_proba(input_data.values)[0]
-        label_mapping = artifact["label_mapping"]
+            # Extract transcript and linguistic features (speech-to-text)
+            transcription_info = transcribe_audio(audio, sample_rate)
+            del audio
+            audio = None
+            gc.collect()
+            _log_mem_stage("audio_released", start_rss)
 
-        cn_score = round(float(probabilities[0]), 4)
-        ad_score = round(float(probabilities[1]), 4)
-        pred_label = label_mapping[prediction_id]
+            transcript_text = transcription_info.get("transcript", "")
+            ling_features = extract_linguistic_features(
+                transcript=transcript_text,
+                duration_seconds=duration,
+                confidence_score=transcription_info.get("confidence_score", 0.0),
+                transcription_status=transcription_info.get("status", "error")
+            )
 
-        # Generate real speech visual data (waveform, pitch contour, spectrogram, pauses)
-        visuals = get_speech_visuals(audio, sample_rate)
-
-        # Preprocessing preview comparison data
-        processed_audio, prep_settings = preprocess_audio(audio, sample_rate)
-
-        # Extract transcript and linguistic features (speech-to-text)
-        transcription_info = transcribe_audio(audio, sample_rate)
-        transcript_text = transcription_info.get("transcript", "")
-        ling_features = extract_linguistic_features(
-            transcript=transcript_text,
-            duration_seconds=duration,
-            confidence_score=transcription_info.get("confidence_score", 0.0),
-            transcription_status=transcription_info.get("status", "error")
-        )
-
-        # Extended voice details summary (combines acoustic biomarkers)
-        voice_details = {
-            "duration_seconds": round(duration, 2),
-            "speaking_ratio": visuals.get("speaking_ratio", 0.8),
-            "total_pause_seconds": visuals.get("total_pause_seconds", 0.0),
-            "pause_count": int(features.get("pause_count", visuals.get("pause_count", 0))),
-            "pause_duration_mean": round(float(features.get("pause_duration_mean", 0.0)), 3),
-            "pause_ratio": round(float(features.get("pause_ratio", 0.0)), 3),
-            "pitch_mean_hz": round(float(features.get("pitch_mean", 0.0)), 1),
-            "pitch_std_hz": round(float(features.get("pitch_std", 0.0)), 1),
-            "f0_min_hz": round(float(features.get("f0_min", 0.0)), 1),
-            "f0_max_hz": round(float(features.get("f0_max", 0.0)), 1),
-            "jitter_local": round(float(features.get("jitter_local", 0.0)), 4),
-            "shimmer_local": round(float(features.get("shimmer_local", 0.0)), 4),
-            "hnr_mean_db": round(float(features.get("hnr_mean", 0.0)), 2),
-            "rms_energy_mean": round(float(features.get("rms_mean", 0.0)), 4),
-            "quiet_ratio": round(float(features.get("quiet_ratio", 0.0)), 3),
-            "voiced_unvoiced_ratio": round(float(features.get("voiced_unvoiced_ratio", 0.0)), 3),
-        }
-
-        # Auto-save to local history database
-        saved_features = dict(features)
-        if transcription_info:
-            saved_features["_transcription"] = transcription_info
-        if ling_features:
-            saved_features["_linguistic"] = ling_features
-
-        session_metadata = {
-            "device_type": device_type,
-            "environment": environment,
-            "passage_task": passage_task,
-            "notes": notes,
-            "snr_db": quality.get("snr_db"),
-            "clipping_detected": quality.get("clipping_detected", False)
-        }
-
-        analysis_id = database.save_analysis(
-            filename=filename,
-            duration_seconds=round(duration, 2),
-            prediction=pred_label,
-            cn_score=cn_score,
-            ad_score=ad_score,
-            quality_status=quality["status"],
-            features_dict=saved_features,
-            visuals_dict=visuals,
-            device_type=device_type,
-            environment=environment,
-            passage_task=passage_task,
-            patient_id=assigned_patient_id,
-            notes=notes,
-            session_metadata=session_metadata
-        )
-
-        # Phase 4: Record analysis and feature hash in cryptographic audit ledger
-        features_hash = ledger.compute_sha256(json.dumps(saved_features, sort_keys=True))
-        ledger_event = ledger.record_audit_event(
-            event_type="ANALYSIS_RECORDED",
-            entity_id=f"ANALYSIS-{analysis_id}",
-            actor_id=assigned_patient_id or (current_user["username"] if current_user else "ANONYMOUS"),
-            payload_hash=features_hash,
-            metadata={
-                "analysis_id": analysis_id,
-                "prediction": pred_label,
-                "quality_status": quality["status"],
-                "duration_seconds": round(duration, 2)
+            # Extended voice details summary (combines acoustic biomarkers)
+            voice_details = {
+                "duration_seconds": round(duration, 2),
+                "speaking_ratio": visuals.get("speaking_ratio", 0.8),
+                "total_pause_seconds": visuals.get("total_pause_seconds", 0.0),
+                "pause_count": int(features.get("pause_count", visuals.get("pause_count", 0))),
+                "pause_duration_mean": round(float(features.get("pause_duration_mean", 0.0)), 3),
+                "pause_ratio": round(float(features.get("pause_ratio", 0.0)), 3),
+                "pitch_mean_hz": round(float(features.get("pitch_mean", 0.0)), 1),
+                "pitch_std_hz": round(float(features.get("pitch_std", 0.0)), 1),
+                "f0_min_hz": round(float(features.get("f0_min", 0.0)), 1),
+                "f0_max_hz": round(float(features.get("f0_max", 0.0)), 1),
+                "jitter_local": round(float(features.get("jitter_local", 0.0)), 4),
+                "shimmer_local": round(float(features.get("shimmer_local", 0.0)), 4),
+                "hnr_mean_db": round(float(features.get("hnr_mean", 0.0)), 2),
+                "rms_energy_mean": round(float(features.get("rms_mean", 0.0)), 4),
+                "quiet_ratio": round(float(features.get("quiet_ratio", 0.0)), 3),
+                "voiced_unvoiced_ratio": round(float(features.get("voiced_unvoiced_ratio", 0.0)), 3),
             }
-        )
 
-        # Phase 5: Encrypt audio recording under AES-256-GCM in secure vault
-        try:
-            security_crypto.store_encrypted_artifact(
-                artifact_type="audio",
-                analysis_id=analysis_id,
-                plaintext=contents,
-                patient_id=assigned_patient_id
+            # Auto-save to local history database
+            saved_features = dict(features)
+            if transcription_info:
+                saved_features["_transcription"] = transcription_info
+            if ling_features:
+                saved_features["_linguistic"] = ling_features
+
+            session_metadata = {
+                "device_type": device_type,
+                "environment": environment,
+                "passage_task": passage_task,
+                "notes": notes,
+                "snr_db": quality.get("snr_db"),
+                "clipping_detected": quality.get("clipping_detected", False)
+            }
+
+            analysis_id = database.save_analysis(
+                filename=filename,
+                duration_seconds=round(duration, 2),
+                prediction=pred_label,
+                cn_score=cn_score,
+                ad_score=ad_score,
+                quality_status=quality["status"],
+                features_dict=saved_features,
+                visuals_dict=visuals,
+                device_type=device_type,
+                environment=environment,
+                passage_task=passage_task,
+                patient_id=assigned_patient_id,
+                notes=notes,
+                session_metadata=session_metadata
             )
-        except Exception as vault_err:
-            logger.warning("Could not store encrypted audio in vault: %s", vault_err)
 
-        return {
-            "filename": filename,
-            "duration_seconds": round(duration, 2),
-            "status": "Analysis completed",
-            "prediction": pred_label,
-            "class_probabilities": {
-                "CN": cn_score,
-                "AD": ad_score
-            },
-            "clinical_validation": False,
-            "warning": (
-                "Experimental speech pattern screening only. "
-                "This result is not a medical diagnosis or disease confirmation. "
-                "Please consult a doctor if you have health concerns."
-            ),
-            "analysis_id": analysis_id,
-            "patient_id": assigned_patient_id,
-            "recording_metadata": session_metadata,
-            "quality": quality,
-            "speech_visuals": visuals,
-            "voice_details": voice_details,
-            "transcription": transcription_info,
-            "linguistic_features": ling_features,
-            "preprocessing": prep_settings
-        }
+            # Phase 4: Record analysis and feature hash in cryptographic audit ledger
+            features_hash = ledger.compute_sha256(json.dumps(saved_features, sort_keys=True))
+            ledger_event = ledger.record_audit_event(
+                event_type="ANALYSIS_RECORDED",
+                entity_id=f"ANALYSIS-{analysis_id}",
+                actor_id=assigned_patient_id or (current_user["username"] if current_user else "ANONYMOUS"),
+                payload_hash=features_hash,
+                metadata={
+                    "analysis_id": analysis_id,
+                    "prediction": pred_label,
+                    "quality_status": quality["status"],
+                    "duration_seconds": round(duration, 2)
+                }
+            )
+
+            # Phase 5: Encrypt audio recording under AES-256-GCM in secure vault
+            try:
+                security_crypto.store_encrypted_artifact(
+                    artifact_type="audio",
+                    analysis_id=analysis_id,
+                    plaintext=contents,
+                    patient_id=assigned_patient_id
+                )
+            except Exception as vault_err:
+                logger.warning("Could not store encrypted audio in vault: %s", vault_err)
+            finally:
+                contents = b""
+
+            return {
+                "filename": filename,
+                "duration_seconds": round(duration, 2),
+                "status": "Analysis completed",
+                "prediction": pred_label,
+                "class_probabilities": {
+                    "CN": cn_score,
+                    "AD": ad_score
+                },
+                "clinical_validation": False,
+                "warning": (
+                    "Experimental speech pattern screening only. "
+                    "This result is not a medical diagnosis or disease confirmation. "
+                    "Please consult a doctor if you have health concerns."
+                ),
+                "analysis_id": analysis_id,
+                "patient_id": assigned_patient_id,
+                "recording_metadata": session_metadata,
+                "quality": quality,
+                "speech_visuals": visuals,
+                "voice_details": voice_details,
+                "transcription": transcription_info,
+                "linguistic_features": ling_features,
+                "preprocessing": prep_settings
+            }
 
     except HTTPException:
         raise
@@ -1717,6 +1803,10 @@ def analyze_audio(
             status_code=400,
             detail="We could not process this audio file. Please try another recording.",
         ) from exc
+    finally:
+        del audio, contents
+        gc.collect()
+        _log_mem_stage("request_complete", start_rss)
 
 
 @app.post("/quality-check")

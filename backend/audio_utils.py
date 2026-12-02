@@ -29,17 +29,21 @@ def load_audio_file(file_bytes: bytes, filename: str, target_sr: int = 16000) ->
 
     # Try soundfile first for standard formats
     if ext in {".wav", ".flac", ".ogg", ".mp3"}:
+        bio = io.BytesIO(file_bytes)
         try:
-            audio, sr = sf.read(io.BytesIO(file_bytes), dtype="float32")
+            audio, sr = sf.read(bio, dtype="float32")
             if audio.ndim == 2:
                 audio = audio.mean(axis=1)
         except Exception:
             audio = None
+        finally:
+            bio.close()
 
     # Fall back to PyAV (FFmpeg) for all formats including M4A, AAC, WebM, OPUS, MP4, 3GP
     if audio is None:
+        bio = io.BytesIO(file_bytes)
         try:
-            container = av.open(io.BytesIO(file_bytes), mode="r")
+            container = av.open(bio, mode="r")
             audio_frames = []
             orig_sr = None
 
@@ -57,16 +61,20 @@ def load_audio_file(file_bytes: bytes, filename: str, target_sr: int = 16000) ->
                 raise ValueError("No audio stream found in file.")
 
             raw_audio = np.concatenate(audio_frames, axis=0)
+            audio_frames.clear()
 
             if np.issubdtype(raw_audio.dtype, np.integer):
                 max_val = float(np.iinfo(raw_audio.dtype).max)
                 audio = (raw_audio / max_val).astype(np.float32)
             else:
                 audio = raw_audio.astype(np.float32)
+            del raw_audio
 
             sr = orig_sr
         except Exception as exc:
             raise ValueError(f"Could not decode audio: {exc}") from exc
+        finally:
+            bio.close()
 
     if audio is None or len(audio) == 0:
         raise ValueError("No audio samples could be extracted.")
@@ -158,13 +166,15 @@ def get_speech_visuals(audio: np.ndarray, sample_rate: int) -> Dict[str, Any]:
     waveform = waveform[:target_points]
 
     try:
-        pitch = librosa.yin(audio, fmin=65, fmax=400, sr=sample_rate)
+        from backend.audio_analysis import chunked_yin
+        pitch = chunked_yin(audio, fmin=65, fmax=400, sr=sample_rate)
         pitch_points = 60
         step = max(1, len(pitch) // pitch_points)
         sampled_pitch = [
             round(float(p), 1) if np.isfinite(p) and p > 65 else 0.0
             for p in pitch[::step][:pitch_points]
         ]
+        del pitch
     except Exception:
         sampled_pitch = [0.0] * 60
 
@@ -208,21 +218,34 @@ def get_speech_visuals(audio: np.ndarray, sample_rate: int) -> Dict[str, Any]:
     total_dur = len(audio) / sample_rate
 
     try:
-        spec = np.abs(librosa.stft(audio, n_fft=512, hop_length=hop_length))
-        spec_db = librosa.amplitude_to_db(spec, ref=np.max)
+        # Compute 40 evenly-spaced short 512-sample FFT slices directly instead of full-array STFT
+        n_fft = 512
         freq_bins = 20
         time_bins = 40
+        hann = np.hanning(n_fft).astype(np.float32)
+        n_samples = len(audio)
+        cols = []
+        if n_samples >= n_fft:
+            positions = np.linspace(0, n_samples - n_fft, time_bins, dtype=int)
+            for pos in positions:
+                cols.append(np.abs(np.fft.rfft(audio[pos : pos + n_fft] * hann)))
+        else:
+            padded = np.pad(audio, (0, max(0, n_fft - n_samples)), mode="constant")
+            mag = np.abs(np.fft.rfft(padded * hann))
+            cols = [mag] * time_bins
+        spec = np.column_stack(cols)
+        spec_db = librosa.amplitude_to_db(spec, ref=np.max)
         f_step = max(1, spec_db.shape[0] // freq_bins)
-        t_step = max(1, spec_db.shape[1] // time_bins)
 
         downsampled_spec = []
         for fi in range(0, spec_db.shape[0], f_step)[:freq_bins]:
             row = []
-            for ti in range(0, spec_db.shape[1], t_step)[:time_bins]:
+            for ti in range(spec_db.shape[1]):
                 val = float(spec_db[fi, ti])
                 norm_val = max(0.0, min(1.0, (val + 80.0) / 80.0))
                 row.append(round(norm_val, 2))
             downsampled_spec.append(row)
+        del spec, spec_db, cols
     except Exception:
         downsampled_spec = [[0.0] * 40] * 20
 
@@ -234,6 +257,19 @@ def get_speech_visuals(audio: np.ndarray, sample_rate: int) -> Dict[str, Any]:
         "pause_count": len(pauses),
         "total_pause_seconds": round(total_quiet_time, 2),
         "speaking_ratio": round(max(0.0, 1.0 - (total_quiet_time / max(0.1, total_dur))), 2)
+    }
+
+
+def get_preprocess_settings(audio: np.ndarray, sample_rate: int) -> Dict[str, Any]:
+    """Return preprocessing metadata without allocating a full normalized audio copy."""
+    peak = float(np.max(np.abs(audio))) if len(audio) > 0 else 0.0
+    return {
+        "sample_rate_hz": sample_rate,
+        "channels": 1,
+        "original_peak": round(peak, 3),
+        "normalized_peak": 0.95,
+        "dc_offset_removed": True,
+        "filter": "65Hz High-Pass Filter",
     }
 
 

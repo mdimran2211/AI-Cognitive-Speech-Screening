@@ -46,6 +46,8 @@ def transcribe_audio(audio_array, sample_rate: int) -> dict:
     except ImportError as exc:
         return _failed_result(f"Required library not installed: {exc}")
 
+    bio = None
+    audio_data = None
     try:
         bio = io.BytesIO()
         sf.write(bio, audio_array, sample_rate, format="WAV")
@@ -55,6 +57,8 @@ def transcribe_audio(audio_array, sample_rate: int) -> dict:
         recogniser.operation_timeout = 1.5
         with sr_lib.AudioFile(bio) as source:
             audio_data = recogniser.record(source)
+        bio.close()
+        bio = None
 
         import socket
         old_timeout = socket.getdefaulttimeout()
@@ -91,6 +95,13 @@ def transcribe_audio(audio_array, sample_rate: int) -> dict:
     except Exception as exc:
         logger.warning("Transcription failed: %s", exc)
         return _failed_result(str(exc))
+    finally:
+        if bio is not None:
+            try:
+                bio.close()
+            except Exception:
+                pass
+        del audio_data
 
 
 def _failed_result(reason: str) -> dict:
