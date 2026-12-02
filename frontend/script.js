@@ -225,7 +225,24 @@ function resolveTab(rawTab) {
 }
 
 function switchTab(rawTabId, updateHash = true) {
-    const tabId = resolveTab(rawTabId);
+    if (typeof authToken !== "undefined" && (!authToken || !authUser)) {
+        if (typeof showAuthGate === "function") showAuthGate();
+        return;
+    }
+
+    let tabId = resolveTab(rawTabId);
+    if (typeof authUser !== "undefined" && authUser) {
+        const role = authUser.role;
+        const allowedTabsByRole = {
+            patient: new Set(["home", "record", "history", "compare", "patient", "settings", "help"]),
+            doctor: new Set(["doctor", "compare", "model-eval", "settings", "help"]),
+            admin: new Set(["admin", "system", "settings", "help"])
+        };
+        const allowed = allowedTabsByRole[role];
+        if (allowed && !allowed.has(tabId)) {
+            tabId = role === "admin" ? "admin" : (role === "doctor" ? "doctor" : "patient");
+        }
+    }
 
     tabPanes.forEach(pane => {
         const isMatch = pane.id === `pane-${tabId}`;
@@ -891,8 +908,10 @@ saveNotesBtn?.addEventListener("click", async () => {
 
 downloadPdfBtn?.addEventListener("click", () => {
     if (!currentAnalysisData || !currentAnalysisData.analysis_id) return;
-    const downloadUrl = `${API_BASE}/history/${currentAnalysisData.analysis_id}/report`;
-    window.open(downloadUrl, "_blank");
+    downloadProtectedPdf(
+        `${API_BASE}/history/${currentAnalysisData.analysis_id}/report`,
+        `VoiceCheck_Report_${currentAnalysisData.analysis_id}.pdf`
+    );
 });
 
 // -------------------------------------------------------------
@@ -1138,8 +1157,56 @@ historySearchInput?.addEventListener("input", debounce(loadHistory, 300));
 historySortSelect?.addEventListener("change", loadHistory);
 refreshHistoryBtn?.addEventListener("click", loadHistory);
 
+async function downloadProtectedPdf(url, fallbackFilename) {
+    if (!authToken || !authUser) {
+        if (typeof handleSessionExpired === "function") {
+            handleSessionExpired("Please sign in to download this PDF report.");
+        } else {
+            alert("Authentication required. Please sign in to download this report.");
+        }
+        return;
+    }
+
+    try {
+        const resp = await fetch(url, {
+            method: "GET",
+            headers: getAuthHeaders()
+        });
+
+        if (resp.status === 401) {
+            if (typeof handleSessionExpired === "function") {
+                handleSessionExpired("Your session has expired or is invalid. Please sign in again to download this report.");
+            } else {
+                alert("Your session has expired. Please sign in again.");
+            }
+            return;
+        }
+
+        if (!resp.ok) {
+            const errData = await resp.json().catch(() => ({}));
+            throw new Error(errData.detail || `Download failed (HTTP ${resp.status})`);
+        }
+
+        const contentDisp = resp.headers.get("Content-Disposition") || "";
+        const match = contentDisp.match(/filename="?([^";]+)"?/i);
+        const filename = (match && match[1]) ? match[1] : fallbackFilename;
+
+        const blob = await resp.blob();
+        const dlUrl = window.URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = dlUrl;
+        a.download = filename;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        window.URL.revokeObjectURL(dlUrl);
+    } catch (err) {
+        alert(`Could not download report: ${err.message}`);
+    }
+}
+
 window.downloadReportById = (id) => {
-    window.open(`${API_BASE}/history/${id}/report`, "_blank");
+    downloadProtectedPdf(`${API_BASE}/history/${id}/report`, `VoiceCheck_Report_${id}.pdf`);
 };
 
 window.deleteHistoryItem = async (id) => {
@@ -1501,25 +1568,8 @@ document.getElementById("downloadComparisonPdfBtn")?.addEventListener("click", a
         alert("Please compare at least 2 screening sessions first.");
         return;
     }
-    try {
-        const url = `${API_BASE}/patients/${activeLongitudinalPatientId}/compare/report?session_ids=${lastComparedSessionIds.join(",")}`;
-        const resp = await fetch(url, { headers: getAuthHeaders() });
-        if (!resp.ok) {
-            const err = await resp.json().catch(() => ({}));
-            throw new Error(err.detail || `Download failed (HTTP ${resp.status})`);
-        }
-        const blob = await resp.blob();
-        const dlUrl = window.URL.createObjectURL(blob);
-        const a = document.createElement("a");
-        a.href = dlUrl;
-        a.download = `VoiceCheck_Comparison_${activeLongitudinalPatientId}.pdf`;
-        document.body.appendChild(a);
-        a.click();
-        document.body.removeChild(a);
-        window.URL.revokeObjectURL(dlUrl);
-    } catch (err) {
-        alert(`Could not download comparison report: ${err.message}`);
-    }
+    const url = `${API_BASE}/patients/${activeLongitudinalPatientId}/compare/report?session_ids=${lastComparedSessionIds.join(",")}`;
+    await downloadProtectedPdf(url, `VoiceCheck_Comparison_${activeLongitudinalPatientId}.pdf`);
 });
 
 function renderLongitudinalTrendCharts(sessions) {
@@ -2321,8 +2371,37 @@ function updateNavForRole(role) {
     }
 }
 
+function showAuthGate(message = "", isError = false) {
+    document.body.classList.add("auth-locked");
+    authModal?.classList.remove("hidden");
+    authTabLoginBtn?.click();
+    if (message) {
+        showAuthMessage(message, isError);
+    } else {
+        clearAuthMessage();
+    }
+}
+
+function handleSessionExpired(message = "Your session has expired. Please sign in again.") {
+    authToken = null;
+    authUser = null;
+    currentAnalysisData = null;
+    historyCache = [];
+    localStorage.removeItem("voicecheck_token");
+    localStorage.removeItem("voicecheck_user");
+    if (window.location.hash) {
+        try {
+            window.history.replaceState(null, "", window.location.pathname + window.location.search);
+        } catch {}
+    }
+    updateAuthUI();
+    showAuthGate(message, true);
+}
+
 function updateAuthUI() {
     if (authToken && authUser) {
+        document.body.classList.remove("auth-locked");
+        authModal?.classList.add("hidden");
         const prefix = authUser.role === "doctor" ? "Dr. " : "";
         const displayName = authUser.profile?.full_name || authUser.username;
         const idBadge = authUser.role === "patient" ? (authUser.patient_id || "") : (authUser.doctor_id || "");
@@ -2333,10 +2412,12 @@ function updateAuthUI() {
         if (logoutBtn) logoutBtn.classList.remove("hidden");
         updateNavForRole(authUser.role);
     } else {
-        if (userStatusText) userStatusText.textContent = "Guest Mode";
+        document.body.classList.add("auth-locked");
+        if (userStatusText) userStatusText.textContent = "Sign In Required";
         if (openAuthModalBtn) openAuthModalBtn.classList.remove("hidden");
         if (logoutBtn) logoutBtn.classList.add("hidden");
         updateNavForRole("guest");
+        authModal?.classList.remove("hidden");
     }
 }
 
@@ -2346,11 +2427,12 @@ openAuthModalBtn?.addEventListener("click", () => {
 });
 
 closeAuthModalBtn?.addEventListener("click", () => {
+    if (!authToken || !authUser) return;
     authModal?.classList.add("hidden");
 });
 
 authModal?.addEventListener("click", (e) => {
-    if (e.target === authModal) {
+    if (e.target === authModal && authToken && authUser) {
         authModal.classList.add("hidden");
     }
 });
@@ -2582,13 +2664,8 @@ doctorRegisterForm?.addEventListener("submit", async (e) => {
 });
 
 logoutBtn?.addEventListener("click", () => {
-    authToken = null;
-    authUser = null;
-    localStorage.removeItem("voicecheck_token");
-    localStorage.removeItem("voicecheck_user");
-    updateAuthUI();
-    switchTab("home");
-    alert("You have been signed out.");
+    handleSessionExpired("You have been signed out safely.");
+    showAuthMessage("You have been signed out safely.", false);
 });
 
 
@@ -3595,26 +3672,10 @@ async function downloadAuthorizedDoc(patientId, docId, filename) {
 window.downloadAuthorizedDoc = downloadAuthorizedDoc;
 
 async function downloadAuthorizedReport(patientId, analysisId) {
-    try {
-        const resp = await fetch(`${API_BASE}/doctor/patients/${patientId}/analyses/${analysisId}/report`, {
-            headers: getAuthHeaders()
-        });
-        if (!resp.ok) {
-            alert("Could not download report: Access forbidden or expired.");
-            return;
-        }
-        const blob = await resp.blob();
-        const url = window.URL.createObjectURL(blob);
-        const a = document.createElement("a");
-        a.href = url;
-        a.download = `Patient_${patientId}_Analysis_${analysisId}.pdf`;
-        document.body.appendChild(a);
-        a.click();
-        document.body.removeChild(a);
-        window.URL.revokeObjectURL(url);
-    } catch {
-        alert("Failed to download PDF report.");
-    }
+    await downloadProtectedPdf(
+        `${API_BASE}/doctor/patients/${patientId}/analyses/${analysisId}/report`,
+        `Patient_${patientId}_Analysis_${analysisId}.pdf`
+    );
 }
 window.downloadAuthorizedReport = downloadAuthorizedReport;
 
@@ -3797,6 +3858,36 @@ async function adminToggleUserStatus(userId, activate) {
 }
 window.adminToggleUserStatus = adminToggleUserStatus;
 
-// Initialize Auth state on page load
-updateAuthUI();
+// Initialize Auth state & Login-First gate on page load
+async function initializeAppSession() {
+    if (!authToken || !authUser) {
+        updateAuthUI();
+        showAuthGate();
+        return;
+    }
+
+    try {
+        const resp = await fetch(`${API_BASE}/auth/me`, { headers: getAuthHeaders() });
+        if (resp.status === 401) {
+            handleSessionExpired("Your previous session has expired. Please sign in again.");
+            return;
+        }
+        if (resp.ok) {
+            const meData = await resp.json();
+            if (meData && meData.user) {
+                authUser = meData.user;
+                localStorage.setItem("voicecheck_user", JSON.stringify(authUser));
+            }
+        }
+    } catch {
+        // Network issue: fall back to stored authUser metadata; API calls still enforce JWT
+    }
+
+    updateAuthUI();
+    const defaultRoleTab = authUser.role === "admin" ? "admin" : (authUser.role === "doctor" ? "doctor" : "patient");
+    const hashTab = window.location.hash ? window.location.hash.replace(/^#\/?/, "") : "";
+    switchTab(hashTab || defaultRoleTab, false);
+}
+
+initializeAppSession();
 

@@ -1895,6 +1895,69 @@ input:checked + .slider:before { transform: translateX(20px); }
     z-index: 9999;
 }
 
+/* Login-first landing mode when visitor is not authenticated */
+body.auth-locked .sidebar,
+body.auth-locked .topbar,
+body.auth-locked .tab-pane,
+body.auth-locked .page-footer,
+body.auth-locked #closeAuthModalBtn {
+    display: none !important;
+}
+
+body.auth-locked .main-content {
+    margin-left: 0 !important;
+    padding: 0 !important;
+}
+
+body.auth-locked #authModal {
+    background: radial-gradient(circle at top, #172336 0%, #0b111a 100%);
+    padding: 24px 16px;
+}
+
+.auth-portal-brand {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding-bottom: 16px;
+    margin-bottom: 14px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.auth-portal-brand .brand-icon {
+    width: 40px;
+    height: 40px;
+    border-radius: 10px;
+    background: rgba(56, 189, 248, 0.14);
+    border: 1px solid rgba(56, 189, 248, 0.35);
+    color: #38bdf8;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+}
+
+.auth-portal-brand .brand-icon svg {
+    width: 22px;
+    height: 22px;
+}
+
+.auth-portal-title {
+    font-size: 1.25rem;
+    font-weight: 700;
+    color: #f8fafc;
+    letter-spacing: -0.01em;
+}
+
+.auth-portal-title span {
+    color: #38bdf8;
+}
+
+.auth-portal-subtitle {
+    font-size: 0.8rem;
+    color: #94a3b8;
+    margin-top: 2px;
+}
+
 .modal-container {
     background: #111827;
     border: 1px solid rgba(255, 255, 255, 0.15);

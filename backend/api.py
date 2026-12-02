@@ -1920,13 +1920,14 @@ def download_pdf_report(
     if not item:
         raise HTTPException(status_code=404, detail="Analysis not found.")
 
+    if not current_user:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Authentication required to download patient reports."
+        )
+
     rec_pid = item.get("patient_id")
     if rec_pid:
-        if not current_user:
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Authentication required to download patient reports."
-            )
         if current_user["role"] == "patient":
             if current_user.get("patient_id") != rec_pid:
                 raise HTTPException(

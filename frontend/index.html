@@ -7,7 +7,7 @@
     <title>VoiceCheck — Cognitive Speech Screening & Research Dashboard</title>
     <link rel="stylesheet" href="style.css">
 </head>
-<body class="theme-dark font-medium">
+<body class="theme-dark font-medium auth-locked">
     <div class="app-shell">
 
         <!-- Sidebar Navigation -->
@@ -1951,10 +1951,22 @@
                 </section>
             </div>
 
-            <!-- Authentication Modal -->
-            <div class="modal-backdrop hidden" id="authModal">
+            <!-- Authentication Portal / Login-First Landing Gate -->
+            <div class="modal-backdrop" id="authModal">
                 <div class="modal-container" style="max-width: 540px;">
                     <button type="button" class="modal-close-btn" id="closeAuthModalBtn" aria-label="Close">&times;</button>
+
+                    <div class="auth-portal-brand" id="authPortalBrand">
+                        <span class="brand-icon" aria-hidden="true">
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+                                <path d="M4 10v4M8 6v12M12 3v18M16 7v10M20 10v4"/>
+                            </svg>
+                        </span>
+                        <div>
+                            <div class="auth-portal-title">Voice<span>Check</span></div>
+                            <div class="auth-portal-subtitle">Early Cognitive Impairment Speech Screening Portal</div>
+                        </div>
+                    </div>
                     
                     <div class="modal-tabs" style="flex-wrap: wrap;">
                         <button type="button" class="modal-tab-btn active" id="authTabLoginBtn">Sign In</button>
